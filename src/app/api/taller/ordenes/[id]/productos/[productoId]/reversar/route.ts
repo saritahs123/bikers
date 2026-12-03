@@ -99,6 +99,13 @@ export async function POST(
     }
 
     // 6. Bloquear y obtener la línea en admin.orden_productos
+    const opExclColCheck = await client.query(
+      `SELECT 1 FROM information_schema.columns
+       WHERE table_schema = 'admin' AND table_name = 'orden_productos' AND column_name = 'excluida_alcance'
+       LIMIT 1`
+    );
+    const hasOpExclCol = opExclColCheck.rows.length > 0;
+
     const opRes = await client.query(`
       SELECT 
         op.orden_producto_id,
@@ -112,6 +119,7 @@ export async function POST(
         op.utilizado,
         p.nombre AS producto_nombre,
         p.codigo_producto
+        ${hasOpExclCol ? ", COALESCE(op.excluida_alcance, false) AS excluida_alcance" : ""}
       FROM admin.orden_productos op
       JOIN admin.productos p ON op.producto_id = p.producto_id
       WHERE op.orden_producto_id = $1 AND op.orden_trabajo_id = $2
@@ -127,6 +135,17 @@ export async function POST(
     }
 
     const item = opRes.rows[0];
+
+    if (hasOpExclCol && item.excluida_alcance === true) {
+      await client.query("ROLLBACK");
+      return NextResponse.json(
+        {
+          error: "LINEA_EXCLUIDA_ALCANCE",
+          message: `El repuesto "${item.producto_nombre}" ya fue excluido del alcance comercial y no tiene consumo activo.`
+        },
+        { status: 409 }
+      );
+    }
 
     // 7. Validar que la línea esté consumida (utilizado === true)
     if (item.utilizado !== true) {

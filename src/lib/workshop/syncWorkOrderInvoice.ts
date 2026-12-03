@@ -1,4 +1,9 @@
 import { QueryExecutor } from "./recalculateWorkOrderTotals";
+import {
+  parseDecimalToScale2Exact,
+  roundBigIntHalfAwayFromZero,
+  scaled2ToSafeNumber
+} from "@/lib/quotes/quoteMonetary";
 
 export interface InvoiceSyncResult {
   synchronized: boolean;
@@ -32,7 +37,14 @@ export async function syncWorkOrderInvoice(
   ordenId: number,
   usuarioId?: number
 ): Promise<InvoiceSyncResult> {
-  // 1. Check if invoice exists for this Work Order
+  // 1. Check if active invoice exists for this Work Order
+  const frozenColRes = await executor.query(
+    `SELECT 1 FROM information_schema.columns
+     WHERE table_schema = 'admin' AND table_name = 'facturas' AND column_name = 'importes_congelados'
+     LIMIT 1`
+  );
+  const hasFrozenCol = (frozenColRes.rows ? frozenColRes.rows.length : 0) > 0;
+
   const factRes = await executor.query(`
     SELECT
       factura_id,
@@ -44,8 +56,10 @@ export async function syncWorkOrderInvoice(
       monto_pagado,
       balance_pendiente,
       estado
+      ${hasFrozenCol ? ", COALESCE(importes_congelados, false) AS importes_congelados" : ""}
     FROM admin.facturas
     WHERE orden_trabajo_id = $1
+      AND estado <> 'ANULADA'
     ORDER BY factura_id DESC
     FOR UPDATE
   `, [ordenId]);
@@ -59,8 +73,64 @@ export async function syncWorkOrderInvoice(
   }
 
   const invoice = factRows[0];
+  if (hasFrozenCol && invoice.importes_congelados === true) {
+    return {
+      synchronized: false,
+      factura_id: Number(invoice.factura_id),
+      numero_factura: invoice.numero_factura,
+      estado: invoice.estado
+    };
+  }
   const facturaId = Number(invoice.factura_id);
   const totalAnterior = parseFloat(invoice.total_factura || "0");
+
+  // Detectar si la OT y/o factura proviene de una cotización (columnas de migración 054)
+  const quoteSchemaRes = await executor.query(`
+    SELECT COUNT(*)::int AS cnt
+    FROM information_schema.columns
+    WHERE table_schema = 'admin'
+      AND (
+        (table_name = 'ordenes_trabajo' AND column_name IN ('origen_cotizacion_id', 'porciento_impuesto_cotizado'))
+        OR (table_name = 'detalle_factura' AND column_name IN ('cotizacion_detalle_id', 'origen_cotizacion', 'descuento_manual', 'descuento_nivel'))
+      )
+  `);
+  const hasQuoteSyncCols = parseInt(String(quoteSchemaRes?.rows?.[0]?.cnt ?? "0"), 10) >= 6;
+  let otOrigenCotizacionId: number | null = null;
+  let otPorcientoImpuestoCotizado = 0;
+
+  if (hasQuoteSyncCols) {
+    const otMetaRes = await executor.query(
+      `SELECT origen_cotizacion_id, COALESCE(porciento_impuesto_cotizado, 0) AS porciento_impuesto_cotizado
+       FROM admin.ordenes_trabajo WHERE orden_trabajo_id = $1`,
+      [ordenId]
+    );
+    const metaRow = otMetaRes?.rows?.[0];
+    if (metaRow?.origen_cotizacion_id != null) {
+      otOrigenCotizacionId = Number(metaRow.origen_cotizacion_id);
+      otPorcientoImpuestoCotizado = Number(metaRow.porciento_impuesto_cotizado ?? 0);
+    }
+  }
+
+  const exclColsRes = await executor.query(`
+    SELECT table_name, column_name
+    FROM information_schema.columns
+    WHERE table_schema = 'admin'
+      AND table_name IN ('orden_servicios', 'orden_productos')
+      AND column_name IN ('excluida_alcance', 'descuento_manual_ajustado', 'descuento_nivel_ajustado')
+  `);
+  const exclColRows = (exclColsRes.rows ? exclColsRes.rows : []) as Array<{
+    table_name: string;
+    column_name: string;
+  }>;
+  const exclColSet = new Set(exclColRows.map((r) => `${r.table_name}.${r.column_name}`));
+  const hasSrvExclSync = exclColSet.has("orden_servicios.excluida_alcance");
+  const hasSrvAdjSync =
+    exclColSet.has("orden_servicios.descuento_manual_ajustado") &&
+    exclColSet.has("orden_servicios.descuento_nivel_ajustado");
+  const hasProdExclSync = exclColSet.has("orden_productos.excluida_alcance");
+  const hasProdAdjSync =
+    exclColSet.has("orden_productos.descuento_manual_ajustado") &&
+    exclColSet.has("orden_productos.descuento_nivel_ajustado");
 
   // 2. Fetch current active billable services
   const servRes = await executor.query(`
@@ -72,9 +142,11 @@ export async function syncWorkOrderInvoice(
       COALESCE(os.precio_unitario, 0.00) AS precio_unitario,
       COALESCE(os.valor_descuento, 0.00) AS descuento,
       COALESCE(NULLIF(os.subtotal, 0), ROUND((COALESCE(os.cantidad, 1.00) * COALESCE(os.precio_unitario, 0.00)) - COALESCE(os.valor_descuento, 0.00), 2)) AS subtotal
+      ${hasQuoteSyncCols ? `, os.cotizacion_detalle_id, COALESCE(os.origen_cotizacion, false) AS origen_cotizacion, ${hasSrvAdjSync ? "COALESCE(os.descuento_manual_ajustado, os.descuento_manual_cotizado, 0.00)" : "COALESCE(os.descuento_manual_cotizado, 0.00)"} AS descuento_manual, ${hasSrvAdjSync ? "COALESCE(os.descuento_nivel_ajustado, os.descuento_nivel_cotizado, 0.00)" : "COALESCE(os.descuento_nivel_cotizado, 0.00)"} AS descuento_nivel` : ""}
     FROM admin.orden_servicios os
     LEFT JOIN admin.tipo_servicio ts ON os.tipo_servicio_id = ts.tipo_servicio_id
     WHERE os.orden_trabajo_id = $1 AND (os.activo IS DISTINCT FROM false)
+      ${hasSrvExclSync ? "AND COALESCE(os.excluida_alcance, false) = false" : ""}
     ORDER BY os.orden_servicio_id ASC
   `, [ordenId]);
   const services = servRes.rows ? servRes.rows : (Array.isArray(servRes) ? servRes : []);
@@ -94,6 +166,7 @@ export async function syncWorkOrderInvoice(
     WHERE s.orden_trabajo_id = $1
       AND (mo.activo IS DISTINCT FROM false)
       AND (s.activo IS DISTINCT FROM false)
+      ${hasSrvExclSync ? "AND COALESCE(s.excluida_alcance, false) = false" : ""}
       AND mo.detalle_mano_obra IS NOT NULL
       AND BTRIM(mo.detalle_mano_obra) <> ''
     ORDER BY mo.orden_servicio_mano_obra_id ASC
@@ -110,15 +183,23 @@ export async function syncWorkOrderInvoice(
       COALESCE(op.precio_unitario, 0.00) AS precio_unitario,
       COALESCE(op.valor_descuento, 0.00) AS descuento,
       COALESCE(NULLIF(op.subtotal, 0), ROUND((COALESCE(op.cantidad, 1.00) * COALESCE(op.precio_unitario, 0.00)) - COALESCE(op.valor_descuento, 0.00), 2)) AS subtotal
+      ${hasQuoteSyncCols ? `, op.cotizacion_detalle_id, COALESCE(op.origen_cotizacion, false) AS origen_cotizacion, ${hasProdAdjSync ? "COALESCE(op.descuento_manual_ajustado, op.descuento_manual_cotizado, 0.00)" : "COALESCE(op.descuento_manual_cotizado, 0.00)"} AS descuento_manual, ${hasProdAdjSync ? "COALESCE(op.descuento_nivel_ajustado, op.descuento_nivel_cotizado, 0.00)" : "COALESCE(op.descuento_nivel_cotizado, 0.00)"} AS descuento_nivel` : ""}
     FROM admin.orden_productos op
     LEFT JOIN admin.productos p ON op.producto_id = p.producto_id
     WHERE op.orden_trabajo_id = $1
+      ${hasProdExclSync ? "AND COALESCE(op.excluida_alcance, false) = false" : ""}
     ORDER BY op.orden_producto_id ASC
   `, [ordenId]);
   const products = prodRes.rows ? prodRes.rows : (Array.isArray(prodRes) ? prodRes : []);
 
   // 5. Synchronize admin.detalle_factura
-  // Delete existing lines for this invoice only
+  // Remove previous movement links referencing this invoice's detail lines before replacing detalle_factura (rebuilt in step 5.3)
+  await executor.query(`
+    DELETE FROM admin.detalle_factura_movimiento
+    WHERE detalle_factura_id IN (
+      SELECT detalle_factura_id FROM admin.detalle_factura WHERE factura_id = $1
+    )
+  `, [facturaId]);
   await executor.query(`
     DELETE FROM admin.detalle_factura WHERE factura_id = $1
   `, [facturaId]);
@@ -128,33 +209,60 @@ export async function syncWorkOrderInvoice(
   // Insert Services
   for (const s of services) {
     totalLineasInsertadas++;
-    await executor.query(`
-      INSERT INTO admin.detalle_factura (
-        factura_id,
-        tipo_detalle,
-        servicio_id,
-        producto_id,
-        descripcion,
-        cantidad,
-        precio_unitario,
-        descuento,
-        subtotal,
-        fecha_registro,
-        usuario_registro
-      ) VALUES (
-        $1, 'SERVICIO', $2, NULL, $3, $4, $5, $6, $7, NOW(), $8
-      )
-      RETURNING detalle_factura_id
-    `, [
-      facturaId,
-      s.orden_servicio_id,
-      s.descripcion,
-      parseFloat(s.cantidad || "1"),
-      parseFloat(s.precio_unitario || "0"),
-      parseFloat(s.descuento || "0"),
-      parseFloat(s.subtotal || "0"),
-      usuarioId ?? null
-    ]);
+    if (hasQuoteSyncCols) {
+      await executor.query(`
+        INSERT INTO admin.detalle_factura (
+          factura_id, tipo_detalle, servicio_id, producto_id, descripcion,
+          cantidad, precio_unitario, descuento, subtotal,
+          cotizacion_detalle_id, origen_cotizacion, descuento_manual, descuento_nivel,
+          fecha_registro, usuario_registro
+        ) VALUES (
+          $1, 'SERVICIO', $2, NULL, $3, $4, $5, $6, $7, $8, $9, $10, $11, NOW(), $12
+        )
+        RETURNING detalle_factura_id
+      `, [
+        facturaId,
+        s.orden_servicio_id,
+        s.descripcion,
+        parseFloat(s.cantidad || "1"),
+        parseFloat(s.precio_unitario || "0"),
+        parseFloat(s.descuento || "0"),
+        parseFloat(s.subtotal || "0"),
+        s.cotizacion_detalle_id ?? null,
+        Boolean(s.origen_cotizacion),
+        parseFloat(s.descuento_manual || "0"),
+        parseFloat(s.descuento_nivel || "0"),
+        usuarioId ?? null
+      ]);
+    } else {
+      await executor.query(`
+        INSERT INTO admin.detalle_factura (
+          factura_id,
+          tipo_detalle,
+          servicio_id,
+          producto_id,
+          descripcion,
+          cantidad,
+          precio_unitario,
+          descuento,
+          subtotal,
+          fecha_registro,
+          usuario_registro
+        ) VALUES (
+          $1, 'SERVICIO', $2, NULL, $3, $4, $5, $6, $7, NOW(), $8
+        )
+        RETURNING detalle_factura_id
+      `, [
+        facturaId,
+        s.orden_servicio_id,
+        s.descripcion,
+        parseFloat(s.cantidad || "1"),
+        parseFloat(s.precio_unitario || "0"),
+        parseFloat(s.descuento || "0"),
+        parseFloat(s.subtotal || "0"),
+        usuarioId ?? null
+      ]);
+    }
   }
 
   // Insert Labor
@@ -192,35 +300,61 @@ export async function syncWorkOrderInvoice(
   // Insert Products
   for (const p of products) {
     totalLineasInsertadas++;
-    const insProdRes = await executor.query(`
-      INSERT INTO admin.detalle_factura (
-        factura_id,
-        tipo_detalle,
-        servicio_id,
-        producto_id,
-        descripcion,
-        cantidad,
-        precio_unitario,
-        descuento,
-        subtotal,
-        fecha_registro,
-        usuario_registro
-      ) VALUES (
-        $1, 'PRODUCTO', NULL, $2, $3, $4, $5, $6, $7, NOW(), $8
-      )
-      RETURNING detalle_factura_id
-    `, [
-      facturaId,
-      p.producto_id,
-      p.descripcion,
-      parseFloat(p.cantidad || "1"),
-      parseFloat(p.precio_unitario || "0"),
-      parseFloat(p.descuento || "0"),
-      parseFloat(p.subtotal || "0"),
-      usuarioId ?? null
-    ]);
+    const insProdRes = hasQuoteSyncCols
+      ? await executor.query(`
+          INSERT INTO admin.detalle_factura (
+            factura_id, tipo_detalle, servicio_id, producto_id, descripcion,
+            cantidad, precio_unitario, descuento, subtotal,
+            cotizacion_detalle_id, origen_cotizacion, descuento_manual, descuento_nivel,
+            fecha_registro, usuario_registro
+          ) VALUES (
+            $1, 'PRODUCTO', NULL, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NOW(), $12
+          )
+          RETURNING detalle_factura_id
+        `, [
+          facturaId,
+          p.producto_id,
+          p.descripcion,
+          parseFloat(p.cantidad || "1"),
+          parseFloat(p.precio_unitario || "0"),
+          parseFloat(p.descuento || "0"),
+          parseFloat(p.subtotal || "0"),
+          p.cotizacion_detalle_id ?? null,
+          Boolean(p.origen_cotizacion),
+          parseFloat(p.descuento_manual || "0"),
+          parseFloat(p.descuento_nivel || "0"),
+          usuarioId ?? null
+        ])
+      : await executor.query(`
+          INSERT INTO admin.detalle_factura (
+            factura_id,
+            tipo_detalle,
+            servicio_id,
+            producto_id,
+            descripcion,
+            cantidad,
+            precio_unitario,
+            descuento,
+            subtotal,
+            fecha_registro,
+            usuario_registro
+          ) VALUES (
+            $1, 'PRODUCTO', NULL, $2, $3, $4, $5, $6, $7, NOW(), $8
+          )
+          RETURNING detalle_factura_id
+        `, [
+          facturaId,
+          p.producto_id,
+          p.descripcion,
+          parseFloat(p.cantidad || "1"),
+          parseFloat(p.precio_unitario || "0"),
+          parseFloat(p.descuento || "0"),
+          parseFloat(p.subtotal || "0"),
+          usuarioId ?? null
+        ]);
 
-    const newDetId = insProdRes.rows[0]?.detalle_factura_id;
+    const insProdRows = Array.isArray(insProdRes) ? insProdRes : (insProdRes?.rows ?? []);
+    const newDetId = insProdRows[0]?.detalle_factura_id;
     if (newDetId && p.producto_id) {
       try {
         const movRes = await executor.query(`
@@ -243,8 +377,9 @@ export async function syncWorkOrderInvoice(
           LIMIT 1;
         `, [p.producto_id, p.orden_producto_id || null, ordenId]);
 
-        if (movRes.rows && movRes.rows.length > 0) {
-          const movId = movRes.rows[0].movimiento_inventario_id;
+        const movRows = Array.isArray(movRes) ? movRes : (movRes?.rows ?? []);
+        if (movRows.length > 0) {
+          const movId = movRows[0].movimiento_inventario_id;
           await executor.query(`
             INSERT INTO admin.detalle_factura_movimiento (
               detalle_factura_id,
@@ -268,8 +403,22 @@ export async function syncWorkOrderInvoice(
   const descuentoTotal = services.reduce((acc: number, s: Record<string, unknown>) => acc + parseFloat(String(s.descuento || "0")), 0) +
                          products.reduce((acc: number, p: Record<string, unknown>) => acc + parseFloat(String(p.descuento || "0")), 0);
 
-  const subtotalFactura = parseFloat((subtotalServicios + subtotalManoObra + subtotalProductos).toFixed(2));
-  const totalFactura = subtotalFactura; // Subtotals already reflect discounts
+  let subtotalFactura = parseFloat((subtotalServicios + subtotalManoObra + subtotalProductos).toFixed(2));
+  let impuestoTotal = 0.0;
+  let totalFactura = subtotalFactura;
+
+  if (otOrigenCotizacionId != null && otPorcientoImpuestoCotizado > 0) {
+    const subScaled = parseDecimalToScale2Exact(subtotalFactura.toFixed(2), "sync.subtotalFactura");
+    const pctScaled = parseDecimalToScale2Exact(otPorcientoImpuestoCotizado, "sync.porciento_impuesto");
+    const impScaled =
+      pctScaled > BigInt(0) && subScaled > BigInt(0)
+        ? roundBigIntHalfAwayFromZero(subScaled * pctScaled, BigInt(10000))
+        : BigInt(0);
+    const totalScaled = subScaled + impScaled;
+    subtotalFactura = scaled2ToSafeNumber(subScaled, "sync.subtotal");
+    impuestoTotal = scaled2ToSafeNumber(impScaled, "sync.impuesto");
+    totalFactura = scaled2ToSafeNumber(totalScaled, "sync.total");
+  }
 
   // 7. Fetch Factual Applied Payments (admin.pagos is NEVER modified)
   const pagosRes = await executor.query(`
@@ -302,17 +451,20 @@ export async function syncWorkOrderInvoice(
     SET
       subtotal = $1,
       descuento_total = $2,
-      impuesto_total = 0.00,
-      total_factura = $3,
-      monto_pagado = $4,
-      balance_pendiente = $5,
-      estado = $6,
+      impuesto = $3,
+      impuesto_total = $3,
+      total = $4,
+      total_factura = $4,
+      monto_pagado = $5,
+      balance_pendiente = $6,
+      estado = $7,
       fecha_actualizacion = NOW(),
-      usuario_actualizacion = $7
-    WHERE factura_id = $8
+      usuario_actualizacion = $8
+    WHERE factura_id = $9
   `, [
     subtotalFactura,
     descuentoTotal,
+    impuestoTotal,
     totalFactura,
     montoPagadoFactual,
     balancePendiente,
@@ -329,7 +481,7 @@ export async function syncWorkOrderInvoice(
     total_nuevo: totalFactura,
     subtotal: subtotalFactura,
     descuento_total: descuentoTotal,
-    impuesto_total: 0,
+    impuesto_total: impuestoTotal,
     monto_pagado: montoPagadoFactual,
     balance_pendiente: balancePendiente,
     sobrepago,

@@ -406,6 +406,31 @@ export async function deleteWorkOrderWithSnapshot(
       };
     }
 
+    // Bloquear eliminación de órdenes originadas desde una cotización aprobada
+    const quoteOrigColRes = await client.query(
+      `SELECT 1 FROM information_schema.columns
+       WHERE table_schema = 'admin' AND table_name = 'ordenes_trabajo' AND column_name = 'origen_cotizacion_id'
+       LIMIT 1`
+    );
+    const hasOtOrigenCol = quoteOrigColRes.rows.length > 0;
+    const quoteLinkRes = await client.query(
+      `SELECT
+         ${hasOtOrigenCol ? "(SELECT origen_cotizacion_id FROM admin.ordenes_trabajo WHERE orden_trabajo_id = $1) AS origen_cotizacion_id," : "NULL::integer AS origen_cotizacion_id,"}
+         EXISTS (
+           SELECT 1 FROM admin.cotizacion_conversion WHERE orden_trabajo_id = $1
+         ) AS has_conversion`,
+      [ordenTrabajoId]
+    );
+    if (quoteLinkRes.rows[0]?.origen_cotizacion_id != null || quoteLinkRes.rows[0]?.has_conversion === true) {
+      await client.query("ROLLBACK");
+      return {
+        success: false,
+        error: "QUOTED_WORK_ORDER_IMMUTABLE",
+        message: "No se puede eliminar una orden de trabajo originada desde una cotización aprobada.",
+        status: 409
+      };
+    }
+
     // 2. CRITICAL STEP: INSERT INTO HISTORICAL EVIDENCE TABLE BEFORE ANY DELETE
     const insertHistSql = `
       INSERT INTO admin.orden_trabajo_eliminada_historial (

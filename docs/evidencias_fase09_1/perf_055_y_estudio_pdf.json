@@ -1,0 +1,824 @@
+{
+  "executedAt": "2026-12-02T18:55:23.500Z",
+  "stages": [
+    {
+      "actualRows": 1000,
+      "appListMs": 25.78,
+      "appRepSummaryMs": 25,
+      "indexEval": {
+        "rowCount": 1000,
+        "baseline": {
+          "top20": {
+            "execMs": 0.589,
+            "planMs": 0.303,
+            "hasSortNode": true,
+            "indexUsed": false,
+            "buffersHit": 19,
+            "buffersRead": 0,
+            "planPath": "Limit -> Sort -> Seq Scan"
+          },
+          "offset500": {
+            "execMs": 0.721,
+            "planMs": 0.154,
+            "hasSortNode": true,
+            "indexUsed": false,
+            "buffersHit": 19,
+            "buffersRead": 0,
+            "planPath": "Limit -> Sort -> Seq Scan"
+          },
+          "keyset500": {
+            "execMs": 0.407,
+            "planMs": 0.143,
+            "hasSortNode": true,
+            "indexUsed": false,
+            "buffersHit": 19,
+            "buffersRead": 0,
+            "planPath": "Limit -> Sort -> Seq Scan"
+          },
+          "range5d": {
+            "execMs": 0.275,
+            "planMs": 0.182,
+            "hasSortNode": false,
+            "indexUsed": false,
+            "buffersHit": 19,
+            "buffersRead": 0,
+            "planPath": "Aggregate -> Seq Scan"
+          },
+          "range30d": {
+            "execMs": 0.292,
+            "planMs": 0.143,
+            "hasSortNode": false,
+            "indexUsed": false,
+            "buffersHit": 19,
+            "buffersRead": 0,
+            "planPath": "Aggregate -> Seq Scan"
+          }
+        },
+        "writesBase": {
+          "insert200Ms": 13.47,
+          "update200Ms": 14.71
+        },
+        "twoCol": {
+          "buildMs": 6.52,
+          "sizeBytes": 49152,
+          "sizeMb": 0.05,
+          "plans": {
+            "top20": {
+              "execMs": 0.564,
+              "planMs": 4.487,
+              "hasSortNode": true,
+              "indexUsed": false,
+              "buffersHit": 26,
+              "buffersRead": 0,
+              "planPath": "Limit -> Sort -> Seq Scan"
+            },
+            "offset500": {
+              "execMs": 0.889,
+              "planMs": 0.235,
+              "hasSortNode": true,
+              "indexUsed": false,
+              "buffersHit": 26,
+              "buffersRead": 0,
+              "planPath": "Limit -> Sort -> Seq Scan"
+            },
+            "keyset500": {
+              "execMs": 0.313,
+              "planMs": 0.273,
+              "hasSortNode": true,
+              "indexUsed": true,
+              "buffersHit": 22,
+              "buffersRead": 2,
+              "planPath": "Limit -> Incremental Sort -> Index Scan(idx_cotizaciones_empresa_fecha_creacion)"
+            },
+            "range5d": {
+              "execMs": 0.194,
+              "planMs": 0.229,
+              "hasSortNode": false,
+              "indexUsed": true,
+              "buffersHit": 7,
+              "buffersRead": 1,
+              "planPath": "Aggregate -> Bitmap Heap Scan -> Bitmap Index Scan(idx_cotizaciones_empresa_fecha_creacion)"
+            },
+            "range30d": {
+              "execMs": 0.15,
+              "planMs": 0.173,
+              "hasSortNode": false,
+              "indexUsed": true,
+              "buffersHit": 10,
+              "buffersRead": 0,
+              "planPath": "Aggregate -> Bitmap Heap Scan -> Bitmap Index Scan(idx_cotizaciones_empresa_fecha_creacion)"
+            }
+          }
+        },
+        "threeColDeterministic": {
+          "buildMs": 3.77,
+          "sizeBytes": 57344,
+          "sizeMb": 0.05,
+          "plans": {
+            "top20": {
+              "execMs": 0.306,
+              "planMs": 0.218,
+              "hasSortNode": true,
+              "indexUsed": false,
+              "buffersHit": 26,
+              "buffersRead": 0,
+              "planPath": "Limit -> Sort -> Seq Scan"
+            },
+            "offset500": {
+              "execMs": 0.681,
+              "planMs": 0.138,
+              "hasSortNode": true,
+              "indexUsed": false,
+              "buffersHit": 26,
+              "buffersRead": 0,
+              "planPath": "Limit -> Sort -> Seq Scan"
+            },
+            "keyset500": {
+              "execMs": 0.165,
+              "planMs": 0.183,
+              "hasSortNode": false,
+              "indexUsed": true,
+              "buffersHit": 20,
+              "buffersRead": 2,
+              "planPath": "Limit -> Index Scan(idx_cotizaciones_empresa_fecha_creacion)"
+            },
+            "range5d": {
+              "execMs": 0.161,
+              "planMs": 0.181,
+              "hasSortNode": false,
+              "indexUsed": true,
+              "buffersHit": 7,
+              "buffersRead": 1,
+              "planPath": "Aggregate -> Bitmap Heap Scan -> Bitmap Index Scan(idx_cotizaciones_empresa_fecha_creacion)"
+            },
+            "range30d": {
+              "execMs": 0.124,
+              "planMs": 0.146,
+              "hasSortNode": false,
+              "indexUsed": true,
+              "buffersHit": 10,
+              "buffersRead": 0,
+              "planPath": "Aggregate -> Bitmap Heap Scan -> Bitmap Index Scan(idx_cotizaciones_empresa_fecha_creacion)"
+            }
+          },
+          "writes": {
+            "insert200Ms": 15.47,
+            "update200Ms": 9.59
+          }
+        }
+      }
+    },
+    {
+      "actualRows": 10000,
+      "appListMs": 53.78,
+      "appRepSummaryMs": 33.07,
+      "indexEval": {
+        "rowCount": 10000,
+        "baseline": {
+          "top20": {
+            "execMs": 5.329,
+            "planMs": 0.308,
+            "hasSortNode": true,
+            "indexUsed": false,
+            "buffersHit": 200,
+            "buffersRead": 0,
+            "planPath": "Limit -> Sort -> Seq Scan"
+          },
+          "offset500": {
+            "execMs": 5.399,
+            "planMs": 0.164,
+            "hasSortNode": true,
+            "indexUsed": false,
+            "buffersHit": 200,
+            "buffersRead": 0,
+            "planPath": "Limit -> Sort -> Seq Scan"
+          },
+          "keyset500": {
+            "execMs": 5.01,
+            "planMs": 0.217,
+            "hasSortNode": true,
+            "indexUsed": false,
+            "buffersHit": 200,
+            "buffersRead": 0,
+            "planPath": "Limit -> Sort -> Seq Scan"
+          },
+          "range5d": {
+            "execMs": 2.542,
+            "planMs": 0.221,
+            "hasSortNode": false,
+            "indexUsed": false,
+            "buffersHit": 200,
+            "buffersRead": 0,
+            "planPath": "Aggregate -> Seq Scan"
+          },
+          "range30d": {
+            "execMs": 3.177,
+            "planMs": 0.152,
+            "hasSortNode": false,
+            "indexUsed": false,
+            "buffersHit": 200,
+            "buffersRead": 0,
+            "planPath": "Aggregate -> Seq Scan"
+          }
+        },
+        "writesBase": {
+          "insert200Ms": 14.23,
+          "update200Ms": 13.24
+        },
+        "twoCol": {
+          "buildMs": 14.19,
+          "sizeBytes": 286720,
+          "sizeMb": 0.27,
+          "plans": {
+            "top20": {
+              "execMs": 3.346,
+              "planMs": 0.324,
+              "hasSortNode": true,
+              "indexUsed": false,
+              "buffersHit": 207,
+              "buffersRead": 0,
+              "planPath": "Limit -> Sort -> Seq Scan"
+            },
+            "offset500": {
+              "execMs": 4.406,
+              "planMs": 0.133,
+              "hasSortNode": true,
+              "indexUsed": false,
+              "buffersHit": 207,
+              "buffersRead": 0,
+              "planPath": "Limit -> Sort -> Seq Scan"
+            },
+            "keyset500": {
+              "execMs": 0.227,
+              "planMs": 0.176,
+              "hasSortNode": true,
+              "indexUsed": true,
+              "buffersHit": 22,
+              "buffersRead": 2,
+              "planPath": "Limit -> Incremental Sort -> Index Scan(idx_cotizaciones_empresa_fecha_creacion)"
+            },
+            "range5d": {
+              "execMs": 0.302,
+              "planMs": 0.184,
+              "hasSortNode": false,
+              "indexUsed": true,
+              "buffersHit": 63,
+              "buffersRead": 1,
+              "planPath": "Aggregate -> Bitmap Heap Scan -> Bitmap Index Scan(idx_cotizaciones_empresa_fecha_creacion)"
+            },
+            "range30d": {
+              "execMs": 0.5,
+              "planMs": 0.113,
+              "hasSortNode": false,
+              "indexUsed": true,
+              "buffersHit": 89,
+              "buffersRead": 3,
+              "planPath": "Aggregate -> Bitmap Heap Scan -> Bitmap Index Scan(idx_cotizaciones_empresa_fecha_creacion)"
+            }
+          }
+        },
+        "threeColDeterministic": {
+          "buildMs": 12.91,
+          "sizeBytes": 425984,
+          "sizeMb": 0.41,
+          "plans": {
+            "top20": {
+              "execMs": 2.989,
+              "planMs": 0.241,
+              "hasSortNode": true,
+              "indexUsed": false,
+              "buffersHit": 207,
+              "buffersRead": 0,
+              "planPath": "Limit -> Sort -> Seq Scan"
+            },
+            "offset500": {
+              "execMs": 4.155,
+              "planMs": 0.136,
+              "hasSortNode": true,
+              "indexUsed": false,
+              "buffersHit": 207,
+              "buffersRead": 0,
+              "planPath": "Limit -> Sort -> Seq Scan"
+            },
+            "keyset500": {
+              "execMs": 0.149,
+              "planMs": 0.221,
+              "hasSortNode": false,
+              "indexUsed": true,
+              "buffersHit": 20,
+              "buffersRead": 2,
+              "planPath": "Limit -> Index Scan(idx_cotizaciones_empresa_fecha_creacion)"
+            },
+            "range5d": {
+              "execMs": 0.316,
+              "planMs": 0.214,
+              "hasSortNode": false,
+              "indexUsed": true,
+              "buffersHit": 62,
+              "buffersRead": 2,
+              "planPath": "Aggregate -> Bitmap Heap Scan -> Bitmap Index Scan(idx_cotizaciones_empresa_fecha_creacion)"
+            },
+            "range30d": {
+              "execMs": 0.923,
+              "planMs": 0.176,
+              "hasSortNode": false,
+              "indexUsed": true,
+              "buffersHit": 90,
+              "buffersRead": 5,
+              "planPath": "Aggregate -> Bitmap Heap Scan -> Bitmap Index Scan(idx_cotizaciones_empresa_fecha_creacion)"
+            }
+          },
+          "writes": {
+            "insert200Ms": 30.97,
+            "update200Ms": 22.17
+          }
+        }
+      }
+    },
+    {
+      "actualRows": 50000,
+      "appListMs": 183.74,
+      "appRepSummaryMs": 88.89,
+      "indexEval": {
+        "rowCount": 50000,
+        "baseline": {
+          "top20": {
+            "execMs": 29.663,
+            "planMs": 0.193,
+            "hasSortNode": true,
+            "indexUsed": false,
+            "buffersHit": 958,
+            "buffersRead": 0,
+            "planPath": "Limit -> Sort -> Seq Scan"
+          },
+          "offset500": {
+            "execMs": 29.209,
+            "planMs": 0.216,
+            "hasSortNode": true,
+            "indexUsed": false,
+            "buffersHit": 958,
+            "buffersRead": 0,
+            "planPath": "Limit -> Sort -> Seq Scan"
+          },
+          "keyset500": {
+            "execMs": 29.815,
+            "planMs": 0.237,
+            "hasSortNode": true,
+            "indexUsed": false,
+            "buffersHit": 958,
+            "buffersRead": 0,
+            "planPath": "Limit -> Sort -> Seq Scan"
+          },
+          "range5d": {
+            "execMs": 21.366,
+            "planMs": 0.4,
+            "hasSortNode": false,
+            "indexUsed": false,
+            "buffersHit": 958,
+            "buffersRead": 0,
+            "planPath": "Aggregate -> Seq Scan"
+          },
+          "range30d": {
+            "execMs": 20.246,
+            "planMs": 0.216,
+            "hasSortNode": false,
+            "indexUsed": false,
+            "buffersHit": 958,
+            "buffersRead": 0,
+            "planPath": "Aggregate -> Seq Scan"
+          }
+        },
+        "writesBase": {
+          "insert200Ms": 20.46,
+          "update200Ms": 8.03
+        },
+        "twoCol": {
+          "buildMs": 55.29,
+          "sizeBytes": 614400,
+          "sizeMb": 0.59,
+          "plans": {
+            "top20": {
+              "execMs": 33.025,
+              "planMs": 1.957,
+              "hasSortNode": true,
+              "indexUsed": false,
+              "buffersHit": 965,
+              "buffersRead": 0,
+              "planPath": "Limit -> Sort -> Seq Scan"
+            },
+            "offset500": {
+              "execMs": 31.386,
+              "planMs": 0.128,
+              "hasSortNode": true,
+              "indexUsed": false,
+              "buffersHit": 965,
+              "buffersRead": 0,
+              "planPath": "Limit -> Sort -> Seq Scan"
+            },
+            "keyset500": {
+              "execMs": 0.174,
+              "planMs": 0.146,
+              "hasSortNode": true,
+              "indexUsed": true,
+              "buffersHit": 31,
+              "buffersRead": 2,
+              "planPath": "Limit -> Incremental Sort -> Index Scan(idx_cotizaciones_empresa_fecha_creacion)"
+            },
+            "range5d": {
+              "execMs": 0.724,
+              "planMs": 0.136,
+              "hasSortNode": false,
+              "indexUsed": true,
+              "buffersHit": 303,
+              "buffersRead": 2,
+              "planPath": "Aggregate -> Bitmap Heap Scan -> Bitmap Index Scan(idx_cotizaciones_empresa_fecha_creacion)"
+            },
+            "range30d": {
+              "execMs": 5.298,
+              "planMs": 0.236,
+              "hasSortNode": false,
+              "indexUsed": true,
+              "buffersHit": 430,
+              "buffersRead": 8,
+              "planPath": "Aggregate -> Bitmap Heap Scan -> Bitmap Index Scan(idx_cotizaciones_empresa_fecha_creacion)"
+            }
+          }
+        },
+        "threeColDeterministic": {
+          "buildMs": 147.31,
+          "sizeBytes": 2056192,
+          "sizeMb": 1.96,
+          "plans": {
+            "top20": {
+              "execMs": 35.516,
+              "planMs": 0.23,
+              "hasSortNode": true,
+              "indexUsed": false,
+              "buffersHit": 965,
+              "buffersRead": 0,
+              "planPath": "Limit -> Sort -> Seq Scan"
+            },
+            "offset500": {
+              "execMs": 27.992,
+              "planMs": 0.193,
+              "hasSortNode": true,
+              "indexUsed": false,
+              "buffersHit": 965,
+              "buffersRead": 0,
+              "planPath": "Limit -> Sort -> Seq Scan"
+            },
+            "keyset500": {
+              "execMs": 0.127,
+              "planMs": 0.161,
+              "hasSortNode": false,
+              "indexUsed": true,
+              "buffersHit": 20,
+              "buffersRead": 3,
+              "planPath": "Limit -> Index Scan(idx_cotizaciones_empresa_fecha_creacion)"
+            },
+            "range5d": {
+              "execMs": 1.977,
+              "planMs": 0.379,
+              "hasSortNode": false,
+              "indexUsed": true,
+              "buffersHit": 304,
+              "buffersRead": 7,
+              "planPath": "Aggregate -> Bitmap Heap Scan -> Bitmap Index Scan(idx_cotizaciones_empresa_fecha_creacion)"
+            },
+            "range30d": {
+              "execMs": 19.746,
+              "planMs": 0.291,
+              "hasSortNode": false,
+              "indexUsed": true,
+              "buffersHit": 436,
+              "buffersRead": 29,
+              "planPath": "Aggregate -> Bitmap Heap Scan -> Bitmap Index Scan(idx_cotizaciones_empresa_fecha_creacion)"
+            }
+          },
+          "writes": {
+            "insert200Ms": 25.59,
+            "update200Ms": 66.95
+          }
+        }
+      }
+    },
+    {
+      "actualRows": 100000,
+      "appListMs": 462.21,
+      "appRepSummaryMs": 269.44,
+      "indexEval": {
+        "rowCount": 100000,
+        "baseline": {
+          "top20": {
+            "execMs": 119.759,
+            "planMs": 0.283,
+            "hasSortNode": true,
+            "indexUsed": false,
+            "buffersHit": 1949,
+            "buffersRead": 0,
+            "planPath": "Limit -> Gather Merge -> Sort -> Seq Scan"
+          },
+          "offset500": {
+            "execMs": 102.565,
+            "planMs": 0.15,
+            "hasSortNode": true,
+            "indexUsed": false,
+            "buffersHit": 1949,
+            "buffersRead": 0,
+            "planPath": "Limit -> Gather Merge -> Sort -> Seq Scan"
+          },
+          "keyset500": {
+            "execMs": 80.228,
+            "planMs": 0.129,
+            "hasSortNode": true,
+            "indexUsed": false,
+            "buffersHit": 1918,
+            "buffersRead": 0,
+            "planPath": "Limit -> Gather Merge -> Sort -> Seq Scan"
+          },
+          "range5d": {
+            "execMs": 41.049,
+            "planMs": 0.182,
+            "hasSortNode": false,
+            "indexUsed": false,
+            "buffersHit": 1903,
+            "buffersRead": 0,
+            "planPath": "Aggregate -> Seq Scan"
+          },
+          "range30d": {
+            "execMs": 44.311,
+            "planMs": 0.388,
+            "hasSortNode": false,
+            "indexUsed": false,
+            "buffersHit": 1903,
+            "buffersRead": 0,
+            "planPath": "Aggregate -> Seq Scan"
+          }
+        },
+        "writesBase": {
+          "insert200Ms": 30.41,
+          "update200Ms": 23.27
+        },
+        "twoCol": {
+          "buildMs": 213.94,
+          "sizeBytes": 933888,
+          "sizeMb": 0.89,
+          "plans": {
+            "top20": {
+              "execMs": 105.899,
+              "planMs": 0.319,
+              "hasSortNode": true,
+              "indexUsed": false,
+              "buffersHit": 1956,
+              "buffersRead": 0,
+              "planPath": "Limit -> Gather Merge -> Sort -> Seq Scan"
+            },
+            "offset500": {
+              "execMs": 126.93,
+              "planMs": 0.144,
+              "hasSortNode": true,
+              "indexUsed": false,
+              "buffersHit": 1956,
+              "buffersRead": 0,
+              "planPath": "Limit -> Gather Merge -> Sort -> Seq Scan"
+            },
+            "keyset500": {
+              "execMs": 0.207,
+              "planMs": 0.205,
+              "hasSortNode": true,
+              "indexUsed": true,
+              "buffersHit": 40,
+              "buffersRead": 2,
+              "planPath": "Limit -> Incremental Sort -> Index Scan(idx_cotizaciones_empresa_fecha_creacion)"
+            },
+            "range5d": {
+              "execMs": 3.521,
+              "planMs": 0.383,
+              "hasSortNode": false,
+              "indexUsed": true,
+              "buffersHit": 603,
+              "buffersRead": 3,
+              "planPath": "Aggregate -> Bitmap Heap Scan -> Bitmap Index Scan(idx_cotizaciones_empresa_fecha_creacion)"
+            },
+            "range30d": {
+              "execMs": 15.25,
+              "planMs": 0.243,
+              "hasSortNode": false,
+              "indexUsed": true,
+              "buffersHit": 855,
+              "buffersRead": 13,
+              "planPath": "Aggregate -> Bitmap Heap Scan -> Bitmap Index Scan(idx_cotizaciones_empresa_fecha_creacion)"
+            }
+          }
+        },
+        "threeColDeterministic": {
+          "buildMs": 279.12,
+          "sizeBytes": 4087808,
+          "sizeMb": 3.9,
+          "plans": {
+            "top20": {
+              "execMs": 63.939,
+              "planMs": 0.225,
+              "hasSortNode": true,
+              "indexUsed": false,
+              "buffersHit": 1956,
+              "buffersRead": 0,
+              "planPath": "Limit -> Gather Merge -> Sort -> Seq Scan"
+            },
+            "offset500": {
+              "execMs": 85.334,
+              "planMs": 0.137,
+              "hasSortNode": true,
+              "indexUsed": false,
+              "buffersHit": 1956,
+              "buffersRead": 0,
+              "planPath": "Limit -> Gather Merge -> Sort -> Seq Scan"
+            },
+            "keyset500": {
+              "execMs": 0.162,
+              "planMs": 0.207,
+              "hasSortNode": false,
+              "indexUsed": true,
+              "buffersHit": 20,
+              "buffersRead": 3,
+              "planPath": "Limit -> Index Scan(idx_cotizaciones_empresa_fecha_creacion)"
+            },
+            "range5d": {
+              "execMs": 4.742,
+              "planMs": 0.694,
+              "hasSortNode": false,
+              "indexUsed": true,
+              "buffersHit": 604,
+              "buffersRead": 15,
+              "planPath": "Aggregate -> Bitmap Heap Scan -> Bitmap Index Scan(idx_cotizaciones_empresa_fecha_creacion)"
+            },
+            "range30d": {
+              "execMs": 26.109,
+              "planMs": 0.384,
+              "hasSortNode": false,
+              "indexUsed": true,
+              "buffersHit": 868,
+              "buffersRead": 57,
+              "planPath": "Aggregate -> Bitmap Heap Scan -> Bitmap Index Scan(idx_cotizaciones_empresa_fecha_creacion)"
+            }
+          },
+          "writes": {
+            "insert200Ms": 31.67,
+            "update200Ms": 32.72
+          }
+        }
+      }
+    }
+  ],
+  "pdfStudies": [
+    {
+      "rows": 100,
+      "pdfBytes": 1616373,
+      "pdfMb": 1.54,
+      "pdfPages": 6,
+      "embeddedImages": 2,
+      "pdfMs": 436.27,
+      "heapDeltaMb": 14.23,
+      "xlsxBytes": 17483,
+      "xlsxMb": 0.02,
+      "xlsxMs": 219.05,
+      "compressedStreamRefMb": 0.01,
+      "exceedsVercel45MbBody": false
+    },
+    {
+      "rows": 500,
+      "pdfBytes": 3238499,
+      "pdfMb": 3.09,
+      "pdfPages": 25,
+      "embeddedImages": 2,
+      "pdfMs": 1500.83,
+      "heapDeltaMb": 24.1,
+      "xlsxBytes": 40081,
+      "xlsxMb": 0.04,
+      "xlsxMs": 534.22,
+      "compressedStreamRefMb": 0.06,
+      "exceedsVercel45MbBody": false
+    },
+    {
+      "rows": 1000,
+      "pdfBytes": 5262772,
+      "pdfMb": 5.02,
+      "pdfPages": 48,
+      "embeddedImages": 2,
+      "pdfMs": 1821.22,
+      "heapDeltaMb": 47.38,
+      "xlsxBytes": 68020,
+      "xlsxMb": 0.06,
+      "xlsxMs": 718.1,
+      "compressedStreamRefMb": 0.12,
+      "exceedsVercel45MbBody": true
+    },
+    {
+      "rows": 1500,
+      "pdfBytes": 7291563,
+      "pdfMb": 6.95,
+      "pdfPages": 72,
+      "embeddedImages": 2,
+      "pdfMs": 2754.73,
+      "heapDeltaMb": 54,
+      "xlsxBytes": 95765,
+      "xlsxMb": 0.09,
+      "xlsxMs": 1530.83,
+      "compressedStreamRefMb": 0.18,
+      "exceedsVercel45MbBody": true
+    },
+    {
+      "rows": 2000,
+      "pdfBytes": 9320372,
+      "pdfMb": 8.89,
+      "pdfPages": 96,
+      "embeddedImages": 2,
+      "pdfMs": 3323.06,
+      "heapDeltaMb": 62.68,
+      "xlsxBytes": 123345,
+      "xlsxMb": 0.12,
+      "xlsxMs": 1059.5,
+      "compressedStreamRefMb": 0.23,
+      "exceedsVercel45MbBody": true
+    },
+    {
+      "rows": 3227,
+      "pdfBytes": 14295617,
+      "pdfMb": 13.63,
+      "pdfPages": 154,
+      "embeddedImages": 2,
+      "pdfMs": 5171.5,
+      "heapDeltaMb": 123.08,
+      "xlsxBytes": 190853,
+      "xlsxMb": 0.18,
+      "xlsxMs": 2455.08,
+      "compressedStreamRefMb": 0.37,
+      "exceedsVercel45MbBody": true
+    }
+  ],
+  "nullsLast100k": {
+    "measuredAt": "2026-12-02T18:59:34.391Z",
+    "rows": 100000,
+    "indexdef": "CREATE INDEX idx_cotizaciones_empresa_fecha_creacion ON admin.cotizaciones USING btree (empresa_id, fecha_creacion DESC NULLS LAST, cotizacion_id DESC)",
+    "buildMs": 280.2,
+    "sizeBytes": 4087808,
+    "sizeMb": 3.9,
+    "appListAfterMs": 149.49,
+    "appRepSummaryAfterMs": 83.11,
+    "plans": {
+      "top20": {
+        "execMs": 0.058,
+        "planMs": 0.161,
+        "hasSortNode": false,
+        "indexUsed": true,
+        "buffersHit": 23,
+        "buffersRead": 0,
+        "planPath": "Limit -> Index Scan(idx_cotizaciones_empresa_fecha_creacion)"
+      },
+      "offset500": {
+        "execMs": 0.673,
+        "planMs": 0.116,
+        "hasSortNode": false,
+        "indexUsed": true,
+        "buffersHit": 525,
+        "buffersRead": 0,
+        "planPath": "Limit -> Index Scan(idx_cotizaciones_empresa_fecha_creacion)"
+      },
+      "keyset500": {
+        "execMs": 0.047,
+        "planMs": 0.11,
+        "hasSortNode": false,
+        "indexUsed": true,
+        "buffersHit": 23,
+        "buffersRead": 0,
+        "planPath": "Limit -> Index Scan(idx_cotizaciones_empresa_fecha_creacion)"
+      },
+      "range5d": {
+        "execMs": 1.725,
+        "planMs": 0.119,
+        "hasSortNode": false,
+        "indexUsed": true,
+        "buffersHit": 619,
+        "buffersRead": 0,
+        "planPath": "Aggregate -> Bitmap Heap Scan -> Bitmap Index Scan(idx_cotizaciones_empresa_fecha_creacion)"
+      },
+      "range30d": {
+        "execMs": 7.083,
+        "planMs": 0.163,
+        "hasSortNode": false,
+        "indexUsed": true,
+        "buffersHit": 925,
+        "buffersRead": 0,
+        "planPath": "Aggregate -> Bitmap Heap Scan -> Bitmap Index Scan(idx_cotizaciones_empresa_fecha_creacion)"
+      }
+    },
+    "writes": {
+      "insert200Ms": 29.15,
+      "update200Ms": 19.89
+    },
+    "concurrentlyInsideTransactionCheck": {
+      "code": "25001",
+      "message": "CREATE INDEX CONCURRENTLY cannot run inside a transaction block"
+    }
+  }
+}

@@ -51,14 +51,30 @@ export async function POST(
       return orderStateCheck.response;
     }
 
-    // Verify service belongs to this order
+    // Verify service belongs to this order and is not excluded from commercial scope
+    const osExclCol = await client.query(
+      `SELECT 1 FROM information_schema.columns
+       WHERE table_schema = 'admin' AND table_name = 'orden_servicios' AND column_name = 'excluida_alcance'
+       LIMIT 1`
+    );
+    const hasExclCol = osExclCol.rows.length > 0;
     const servCheckRes = await client.query(`
-      SELECT orden_servicio_id FROM admin.orden_servicios WHERE orden_servicio_id = $1 AND orden_trabajo_id = $2 AND (activo IS DISTINCT FROM false)
+      SELECT orden_servicio_id ${hasExclCol ? ", COALESCE(excluida_alcance, false) AS excluida_alcance" : ""}
+      FROM admin.orden_servicios
+      WHERE orden_servicio_id = $1 AND orden_trabajo_id = $2 AND (activo IS DISTINCT FROM false)
+      FOR SHARE
     `, [servId, ordenId]);
 
     if (servCheckRes.rows.length === 0) {
       await client.query("ROLLBACK");
       return NextResponse.json({ error: "NOT_FOUND", message: "Servicio no encontrado en esta orden de trabajo." }, { status: 404 });
+    }
+    if (hasExclCol && servCheckRes.rows[0].excluida_alcance === true) {
+      await client.query("ROLLBACK");
+      return NextResponse.json(
+        { error: "LINEA_EXCLUIDA_ALCANCE", message: "No se pueden agregar repuestos a un servicio excluido del alcance comercial." },
+        { status: 409 }
+      );
     }
 
     // Verify product in catalog
@@ -249,7 +265,7 @@ export async function POST(
       data: { orden_producto_id: newOpId },
       message: "Repuesto agregado exitosamente."
     });
-  } catch (err: any) {
+  } catch (err: unknown) {
     await client.query("ROLLBACK").catch(() => {});
     console.error("POST /api/taller/ordenes/[id]/servicios/[servicioId]/productos Error:", err);
     return NextResponse.json({ success: false, error: "SERVER_ERROR", message: "Error al agregar repuesto." }, { status: 500 });
@@ -317,8 +333,16 @@ export async function DELETE(
     }
 
     // Lock Spare Part Row for Update
+    const opDelQuoteColCheck = await client.query(
+      `SELECT 1 FROM information_schema.columns
+       WHERE table_schema = 'admin' AND table_name = 'orden_productos' AND column_name = 'origen_cotizacion'
+       LIMIT 1`
+    );
+    const hasOpDelOrigenCol = opDelQuoteColCheck.rows.length > 0;
+
     const prodRes = await client.query(`
       SELECT orden_producto_id, producto_id, almacen_id, cantidad, precio_unitario, subtotal, utilizado
+             ${hasOpDelOrigenCol ? ", COALESCE(origen_cotizacion, false) AS origen_cotizacion" : ""}
       FROM admin.orden_productos
       WHERE orden_producto_id = $1 AND orden_servicio_id = $2 AND orden_trabajo_id = $3
       FOR UPDATE OF orden_productos
@@ -330,6 +354,14 @@ export async function DELETE(
     }
 
     const prodToDel = prodRes.rows[0];
+    if (hasOpDelOrigenCol && prodToDel.origen_cotizacion === true) {
+      await client.query("ROLLBACK");
+      return NextResponse.json({
+        success: false,
+        error: "QUOTED_LINE_IMMUTABLE",
+        message: "No se puede eliminar un repuesto proveniente de una cotización aprobada."
+      }, { status: 409 });
+    }
     if (prodToDel.utilizado) {
       await client.query("ROLLBACK");
       return NextResponse.json({
@@ -411,7 +443,7 @@ export async function DELETE(
       success: true,
       message: "Repuesto desasociado exitosamente."
     });
-  } catch (err: any) {
+  } catch (err: unknown) {
     await client.query("ROLLBACK").catch(() => {});
     console.error("DELETE /api/taller/ordenes/[id]/servicios/[servicioId]/productos Error:", err);
     return NextResponse.json({ success: false, error: "SERVER_ERROR", message: "Error al desasociar repuesto." }, { status: 500 });
@@ -474,8 +506,16 @@ export async function PUT(
     }
 
     // Lock Spare Part Row for Update
+    const opPutQuoteColCheck = await client.query(
+      `SELECT 1 FROM information_schema.columns
+       WHERE table_schema = 'admin' AND table_name = 'orden_productos' AND column_name = 'origen_cotizacion'
+       LIMIT 1`
+    );
+    const hasOpPutOrigenCol = opPutQuoteColCheck.rows.length > 0;
+
     const prodRes = await client.query(`
       SELECT orden_producto_id, producto_id, almacen_id, cantidad, precio_unitario, utilizado
+             ${hasOpPutOrigenCol ? ", COALESCE(origen_cotizacion, false) AS origen_cotizacion" : ""}
       FROM admin.orden_productos
       WHERE orden_producto_id = $1 AND orden_servicio_id = $2 AND orden_trabajo_id = $3
       FOR UPDATE OF orden_productos
@@ -487,6 +527,14 @@ export async function PUT(
     }
 
     const currentLine = prodRes.rows[0];
+    if (hasOpPutOrigenCol && currentLine.origen_cotizacion === true) {
+      await client.query("ROLLBACK");
+      return NextResponse.json({
+        success: false,
+        error: "QUOTED_LINE_IMMUTABLE",
+        message: "Las condiciones comerciales (cantidad, precio o descuento) de un repuesto proveniente de una cotización aprobada no pueden modificarse."
+      }, { status: 409 });
+    }
     const oldQty = parseFloat(currentLine.cantidad || "0");
     const qty = parseFloat(String(cantidad || "1"));
 
@@ -590,7 +638,7 @@ export async function PUT(
       success: true,
       message: "Repuesto actualizado exitosamente."
     });
-  } catch (err: any) {
+  } catch (err: unknown) {
     await client.query("ROLLBACK").catch(() => {});
     console.error("PUT /api/taller/ordenes/[id]/servicios/[servicioId]/productos Error:", err);
     return NextResponse.json({ success: false, error: "SERVER_ERROR", message: "Error al actualizar repuesto." }, { status: 500 });

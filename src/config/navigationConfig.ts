@@ -18,6 +18,8 @@ export interface ScreenDefinition {
   disallowActions?: string[];
   /** Acción específica requerida para que la pantalla sea operativa y visible (por defecto puede_ver) */
   requiredAction?: string;
+  /** Oculta la pantalla en el Sidebar manteniendo registro RBAC y protección server-side */
+  hiddenInSidebar?: boolean;
 }
 
 export interface MenuDefinition {
@@ -87,11 +89,58 @@ export const CANONICAL_NAVIGATION: MenuDefinition[] = [
     ]
   },
   {
+    id: "cotizaciones",
+    codigo: "COTIZACIONES",
+    nombre: "COTIZACIONES",
+    icono: "description",
+    orden: 3,
+    screens: [
+      {
+        id: "cotizaciones_crear",
+        codigo: "COTIZACIONES_CREAR",
+        nombre: "CREAR COTIZACIÓN",
+        ruta: "/quotes/new",
+        tipo: "PANTALLA",
+        orden: 1,
+        requiredAction: "puede_crear",
+        apiPatterns: ["/api/cotizaciones"]
+      },
+      {
+        id: "cotizaciones_consulta",
+        codigo: "COTIZACIONES_CONSULTA",
+        nombre: "CONSULTA DE COTIZACIONES",
+        ruta: "/quotes",
+        tipo: "PANTALLA",
+        orden: 2,
+        apiPatterns: ["/api/cotizaciones"]
+      },
+      {
+        id: "cotizaciones_reporte",
+        codigo: "COTIZACIONES_REPORTE",
+        nombre: "Resumen de Cotizaciones",
+        ruta: "/quotes/reports",
+        tipo: "REPORTE",
+        orden: 3,
+        apiPatterns: ["/api/cotizaciones/reportes"]
+      },
+      {
+        id: "cotizaciones_detalle",
+        codigo: "COTIZACIONES_DETALLE",
+        nombre: "DETALLE DE COTIZACIÓN",
+        ruta: "/quotes/[id]",
+        tipo: "PANTALLA",
+        orden: 4,
+        hiddenInSidebar: true,
+        apiPatterns: ["/api/cotizaciones"]
+      }
+    ]
+  },
+  {
     id: "facturacion",
     codigo: "FACTURACIÓN",
     nombre: "FACTURACIÓN",
     icono: "receipt_long",
-    orden: 3,
+    orden: 4,
     screens: [
       {
         id: "facturacion_nueva",
@@ -137,7 +186,7 @@ export const CANONICAL_NAVIGATION: MenuDefinition[] = [
     codigo: "CRM",
     nombre: "CRM",
     icono: "group",
-    orden: 4,
+    orden: 5,
     screens: [
       {
         id: "crm_clientes",
@@ -164,7 +213,7 @@ export const CANONICAL_NAVIGATION: MenuDefinition[] = [
     codigo: "INVENTARIO",
     nombre: "INVENTARIO",
     icono: "inventory_2",
-    orden: 5,
+    orden: 6,
     screens: [
       {
         id: "inventario_resumen",
@@ -229,7 +278,7 @@ export const CANONICAL_NAVIGATION: MenuDefinition[] = [
     codigo: "REPORTES",
     nombre: "REPORTES",
     icono: "bar_chart",
-    orden: 6,
+    orden: 7,
     screens: [
       {
         id: "reportes_facturas_dia",
@@ -292,7 +341,7 @@ export const CANONICAL_NAVIGATION: MenuDefinition[] = [
     codigo: "CONFIGURACIÓN",
     nombre: "CONFIGURACIÓN",
     icono: "settings",
-    orden: 7,
+    orden: 8,
     screens: [
       {
         id: "config_servicios",
@@ -419,7 +468,7 @@ export const CANONICAL_NAVIGATION: MenuDefinition[] = [
     codigo: "SEGURIDAD",
     nombre: "SEGURIDAD",
     icono: "verified_user",
-    orden: 8,
+    orden: 9,
     screens: [
       {
         id: "seguridad_usuarios",
@@ -508,6 +557,7 @@ export function matchScreenByPath(pathname: string, searchParams?: URLSearchPara
 
   const currentView = currentParams?.get("view");
 
+  // Primero evaluar coincidencias exactas o dinámicas ([id]) antes de prefijos amplios (/quotes/...)
   for (const menu of CANONICAL_NAVIGATION) {
     for (const screen of menu.screens) {
       if (screen.ruta.includes("?")) {
@@ -519,8 +569,39 @@ export function matchScreenByPath(pathname: string, searchParams?: URLSearchPara
             return screen;
           }
         }
-      } else {
-        if (pathname === screen.ruta || pathname.startsWith(screen.ruta + "/")) {
+      } else if (screen.ruta.includes("[")) {
+        const regexPattern = "^" + screen.ruta.replace(/\[[^\]]+\]/g, "[^/]+") + "$";
+        if (new RegExp(regexPattern).test(pathname)) {
+          // Evitar colisionar rutas estáticas hermanas (/quotes/new, /quotes/reports) con /quotes/[id]
+          const hasExactStaticMatch = menu.screens.some(
+            (s) => !s.ruta.includes("[") && !s.ruta.includes("?") && s.ruta === pathname
+          );
+          if (!hasExactStaticMatch) {
+            return screen;
+          }
+        }
+      } else if (pathname === screen.ruta) {
+        return screen;
+      }
+    }
+  }
+
+  for (const menu of CANONICAL_NAVIGATION) {
+    const dynamicPrefixes = menu.screens
+      .filter((s) => s.ruta.includes("["))
+      .map((s) => s.ruta.split("[")[0]);
+
+    for (const screen of menu.screens) {
+      if (!screen.ruta.includes("?") && !screen.ruta.includes("[")) {
+        // Si el menú declara una ruta dinámica explícita bajo el mismo prefijo (ej. /quotes/[id]),
+        // no hacer fallback amplio por prefijo para evitar empatar segmentos extra inválidos (/quotes/1/extra, /quotes/new/extra).
+        const coveredByDynamicRoute = dynamicPrefixes.some(
+          (prefix) => prefix.startsWith(screen.ruta + "/") || screen.ruta.startsWith(prefix)
+        );
+        if (coveredByDynamicRoute) {
+          continue;
+        }
+        if (pathname.startsWith(screen.ruta + "/")) {
           return screen;
         }
       }

@@ -1,0 +1,49 @@
+FASE 09.1 — EVIDENCIA DE VERIFICACIONES TÉCNICAS Y REGRESIONES FINALES
+Fecha: 2026-12-02
+Rama: feature/segurid-crm-taller-ajustes-validaciones
+Base de ensayo QA: bikers_cotizaciones_qa_final_rehearsal (y bases históricas de fases previas)
+Base oficial protegida: bikers_dbtest (solo lectura)
+
+1. PROPUESTAS SQL (SIN APLICAR EN bikers_dbtest)
+   - scripts/proposals/055_optimizacion_indices_cotizaciones.sql: [PREVAL 055 OK] -> CREATE INDEX idx_cotizaciones_empresa_fecha_creacion ON admin.cotizaciones (empresa_id, fecha_creacion DESC NULLS LAST, cotizacion_id DESC) -> [VALIDATE 055 OK] -> [TEST 055 OK] Limit -> Index Scan sin Sort -> Rollback limpio OK.
+   - Benchmark 100k DESC NULLS LAST: top20=0.058ms (antes 119.759ms Seq Scan), offset500=0.673ms (antes 102.565ms), keyset500=0.047ms, range5d=1.725ms, range30d=7.083ms, listCotizacionesPaginated=149.49ms (antes 462.21ms), obtenerResumenReporteCotizaciones=83.11ms (antes 269.44ms), buildMs=280.2ms, sizeMb=3.90MB, writes 200 insert/update=29.15ms/19.89ms, CREATE INDEX CONCURRENTLY dentro tx -> SQLSTATE 25001 verificado.
+   - scripts/proposals/056_cotizaciones_idempotencia_persistente.sql: [PREVAL 056 OK] -> table admin.cotizacion_idempotencia + fn limpiar -> [VALIDATE 056 OK] -> [TEST 056 OK] (23505, 23503 cross-tenant, 23514 SHA-256, TTL) -> Rollback protegido bloqueado con registro activo y limpio cuando vacía.
+
+2. REVALIDACIÓN H-01 (billingService.ts & syncWorkOrderInvoice.ts)
+   - Fuente: 0 MAX(detalle_factura_id), 0 setval(...detalle_factura...), col_default=nextval('admin.detalle_factura_detalle_factura_id_seq'::regclass).
+   - Factura normal #182 (VENTA_DIRECTA): detalles=[315,316], SAL_VENTA=832, anulación DEV_VENTA=[833].
+   - Cotización->Factura #183: detalles=[317,318], SAL_VENTA+DEV_VENTA OK.
+   - OT cotizada->Factura #184: detalles=[319,320], importes_congelados=true preservado, reapertura post-facturación bloqueada 409.
+   - OT directa->Factura #185: iniciales=[321,322] -> limpieza FK detalle_factura_movimiento + servicio extra + sync=[323,324,325].
+   - Concurrencia paralela (4 facturas + 2 sync OT): 0 colisiones PK (23505=0), IDs=[326..339].
+   - Rollback forzado a mitad de tx: 0 huérfanos, seq_last=340 >= max_id=339, orphans_dfm=0. PASS.
+
+3. REGRESIONES AUTOMATIZADAS COMPLETAS (POST-EDICIONES)
+   - node scripts/test_isolation_guard.js -> PASS (100%).
+   - phase091_qa_suite_a.js -> 13/13 PASSED (QA-LC-01..05, QA-MON-01..03, QA-NUM-01, QA-RBAC-01, QA-SEC-01..02, QA-MT-01).
+   - phase091_qa_suite_b.js -> 8/8 PASSED (QA-FAC-01..02, QA-OT-01, QA-INV-02, QA-CONC-01, QA-PDF-01, QA-MAIL-01, QA-REP-01).
+   - QA-REG-06 (phase08_comprehensive_rehearsal_suite.js sobre bikers_cotizaciones_qa_final_rehearsal): 12/12 PASSED (incluyendo #12 trigger trg_cotizacion_envio_email_guard activo='O' bloqueando DELETE P0001).
+   - test_phase04_calculation_and_validation.js -> 6/6 PASSED.
+   - test_phase04_integration_concurrency.js -> 8/8 grupos PASSED.
+   - test_phase05_frontend_flows.js -> 6/6 PASSED.
+   - test_phase061_email_store_unit.js -> 2/2 PASSED.
+   - test_phase06_email_simulated.js -> 6/6 PASSED.
+   - test_phase062_email_rehearsal.js -> 15/15 PASSED.
+   - test_phase06_pdf_and_samples.js -> 4/4 PASSED.
+   - phase073_part1_routes_monetary_billing.js -> 10/10 PASSED.
+   - phase073_part2_workshop_bypass_concurrency_rbac.js -> 8/8 PASSED.
+   - phase073_regression_f05_f06.js -> 200 OK (listStatus=200, pdfBytes=78682, emailConvertedGuard=409, emailEligible=200 SIMULADO).
+   - phase074_stabilized_routes_runtime.js -> 5/5 PASSED.
+
+4. COMPILACIÓN, LINT, ACCESIBILIDAD Y SONDEO HTTP EN VIVO
+   - npx tsc --noEmit -> exit 0 (0 errores).
+   - npx eslint src/lib/billing/billingService.ts src/lib/workshop/syncWorkOrderInvoice.ts src/components/ui/SearchableSelect.tsx src/components/quotes src/lib/quotes src/hooks/quotes src/app/api/cotizaciones "src/app/(dashboard)/quotes" -> exit 0 (0 errores, 0 warnings).
+   - npm run build -> Next.js 16.2.10 Turbopack exit 0 (Compiled 18.4s, TS 40s, Static pages 60/60 in 505ms).
+   - Live HTTP Smoke (/login=200, /quotes*=307, /api/cotizaciones*=401) -> PASS.
+   - test_phase04_http_contract_readonly.js -> ALL PASSED.
+   - test_phase062_live_http.js -> ALL PASSED.
+   - Live SSR + Headers + Accessibility check: Rol 2 /quotes* (+ /quotes/reports "Reporte de cotizaciones") 200 OK; Rol 5 Acceso Restringido; /workshop, /billing/invoices, /crm/customers, /inventory/summary, /reports/invoices-daily, /settings/security/roles 200 OK; 50/50 <label> con htmlFor (0 sin htmlFor); headers HTTP de seguridad actuales: csp=null, xfo=null, xcto=null, refPolicy=null, hsts=null; bikers_dbtest cot=0, num17=0.
+
+5. CONTROLES BLOQUEADOS POR ENTORNO (SIN CAMBIO ARTIFICIAL)
+   - QA-DEP-01: npm audit --json -> HTTP 403 Forbidden hacia registry.npmjs.org (BLOCKED).
+   - QA-UX-02, QA-UX-03, QA-UX-04: Navegador Chrome DevTools MCP bloqueado (DevToolsActivePort ENOENT -> BLOCKED; validables manualmente mediante checklist en docs/FASE_09_1_CHECKLIST_VALIDACION_VISUAL.md).

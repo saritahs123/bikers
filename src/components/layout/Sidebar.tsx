@@ -66,8 +66,11 @@ function SidebarContent({
       // Denegación por defecto: sólo permitido si el módulo está explícitamente en true
       const hasMenuPerm = Boolean(navPerms.modules?.[menuKey]);
 
-      // Filtrar pantallas hijas con Fail-Closed
+      // Filtrar pantallas hijas con Fail-Closed (y excluir pantallas ocultas como vistas [id])
       const visibleScreens = menu.screens.filter(screen => {
+        if (screen.hiddenInSidebar) {
+          return false;
+        }
         // Check screen override first
         const screenKey = screen.codigo;
         const screenRoute = screen.ruta;
@@ -165,6 +168,14 @@ function SidebarContent({
     }
     if (subHref.startsWith("/reports/")) {
       return pathname.startsWith(subHref);
+    }
+    if (subHref === "/quotes") {
+      return (
+        pathname === "/quotes" ||
+        (pathname.startsWith("/quotes/") &&
+          pathname !== "/quotes/new" &&
+          !pathname.startsWith("/quotes/reports"))
+      );
     }
     if (subHref.includes("?")) {
       return currentFullUrl === subHref;

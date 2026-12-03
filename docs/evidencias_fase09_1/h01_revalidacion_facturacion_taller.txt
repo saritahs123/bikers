@@ -1,0 +1,10 @@
+=== VALIDACIÓN H-01 (SECUENCIA detalle_factura_detalle_factura_id_seq + SINCRONIZACIÓN FACTURACIÓN/TALLER) ===
+[1] Verificación estática y esquema: 0 MAX(detalle_factura_id), 0 setval(...), col_default=nextval('admin.detalle_factura_detalle_factura_id_seq'::regclass) confirmado.
+[2] Estado inicial secuencia: max_id=313, seq_last=314, is_called=true
+[3] Factura normal #182: detalles=[315,316], SAL_VENTA=832, anulación DEV_VENTA=[833]
+[4] Factura desde cotización #183: detalles=[317,318], trazabilidad SAL_VENTA+DEV_VENTA OK
+[5a] Factura OT cotizada #184: detalles=[319,320], importes_congelados=true preservado.
+[5b] Factura OT directa #185: iniciales=[321,322] -> limpieza FK detalle_factura_movimiento + servicio extra + sync=[323,324,325]
+[6] Concurrencia paralela (4 facturas + 2 sync OT): 0 colisiones PK (23505=0), IDs generados=[326,327,328,329,330,331,335,336]
+[7] Rollback forzado e invariante final: 0 huérfanos (rolledBackFacId=190), seq_last=340 >= max_id=339, orphans_dfm=0.
+H-01 REVALIDATION RESULT: PASS

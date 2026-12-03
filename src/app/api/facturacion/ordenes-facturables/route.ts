@@ -104,6 +104,20 @@ export async function GET(request: Request) {
       `;
     }
 
+    const schemaColsRes = await query<{ table_name: string; column_name: string }>(
+      `SELECT table_name, column_name
+       FROM information_schema.columns
+       WHERE table_schema = 'admin'
+         AND (
+           (table_name = 'ordenes_trabajo' AND column_name = 'origen_cotizacion_id')
+           OR (table_name IN ('orden_servicios', 'orden_productos') AND column_name = 'excluida_alcance')
+         )`
+    );
+    const schemaColSet = new Set((schemaColsRes || []).map((r) => `${r.table_name}.${r.column_name}`));
+    const hasOtOriginCol = schemaColSet.has("ordenes_trabajo.origen_cotizacion_id");
+    const hasSrvExclCol = schemaColSet.has("orden_servicios.excluida_alcance");
+    const hasProdExclCol = schemaColSet.has("orden_productos.excluida_alcance");
+
     const ordersSql = `
       SELECT 
         ot.orden_trabajo_id,
@@ -112,6 +126,7 @@ export async function GET(request: Request) {
         ot.bicicleta_id,
         c.empresa_id,
         ot.estado_orden_id,
+        ${hasOtOriginCol ? "ot.origen_cotizacion_id," : "NULL::integer AS origen_cotizacion_id,"}
         eot.codigo AS estado_codigo,
         eot.nombre AS estado_nombre,
         eot.color_estado AS estado_color,
@@ -183,6 +198,7 @@ export async function GET(request: Request) {
       LEFT JOIN admin.tipo_servicio ts ON os.tipo_servicio_id = ts.tipo_servicio_id
       WHERE os.orden_trabajo_id = ANY($1::int[])
         AND (os.activo IS DISTINCT FROM false)
+        ${hasSrvExclCol ? "AND COALESCE(os.excluida_alcance, false) = false" : ""}
       ORDER BY os.orden_servicio_id ASC;
     `;
     const rawServices = await query<RawServiceRow>(servicesSql, [orderIds]);
@@ -210,6 +226,7 @@ export async function GET(request: Request) {
       LEFT JOIN admin.existencias_producto ep ON (ep.producto_id = op.producto_id AND ep.almacen_id = op.almacen_id)
       WHERE op.orden_trabajo_id = ANY($1::int[])
         AND op.utilizado = true
+        ${hasProdExclCol ? "AND COALESCE(op.excluida_alcance, false) = false" : ""}
       ORDER BY op.orden_producto_id ASC;
     `;
     const rawParts = await query<RawPartRow>(partsSql, [orderIds]);
@@ -230,7 +247,17 @@ export async function GET(request: Request) {
     }
 
     // 5. Mapear respuesta integral
-    const items = rawOrders.map((ot) => {
+    const items = rawOrders
+      .filter((ot) => {
+        const otId = Number(ot.orden_trabajo_id);
+        const srvCnt = (servicesByOrder.get(otId) || []).length;
+        const partCnt = (partsByOrder.get(otId) || []).length;
+        if ((ot as { origen_cotizacion_id?: number | null }).origen_cotizacion_id != null && srvCnt + partCnt === 0) {
+          return false;
+        }
+        return true;
+      })
+      .map((ot) => {
       const otId = Number(ot.orden_trabajo_id);
       const serviciosOrden = (servicesByOrder.get(otId) || []).map((s) => ({
         orden_servicio_id: Number(s.orden_servicio_id),

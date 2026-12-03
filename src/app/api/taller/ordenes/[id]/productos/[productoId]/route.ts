@@ -61,12 +61,20 @@ export async function PUT(
     }
 
     // 2. Lock orden_productos record FIRST (FOR UPDATE)
+    const opQuoteColCheck = await client.query(
+      `SELECT 1 FROM information_schema.columns
+       WHERE table_schema = 'admin' AND table_name = 'orden_productos' AND column_name = 'origen_cotizacion'
+       LIMIT 1`
+    );
+    const hasOpOrigenCol = opQuoteColCheck.rows.length > 0;
+
     const opRes = await client.query(
       `
       SELECT op.orden_producto_id, op.orden_trabajo_id, op.producto_id, op.almacen_id, op.utilizado,
              op.precio_unitario, op.cantidad, p.nombre, p.precio_venta, ot.estado_orden_id,
              COALESCE(um.permite_decimales, false) AS permite_decimales,
              um.codigo AS unidad_medida
+             ${hasOpOrigenCol ? ", COALESCE(op.origen_cotizacion, false) AS origen_cotizacion" : ""}
       FROM admin.orden_productos op
       JOIN admin.productos p ON op.producto_id = p.producto_id
       LEFT JOIN admin.unidad_medida um ON p.unidad_medida_id = um.unidad_medida_id
@@ -86,6 +94,18 @@ export async function PUT(
     }
 
     const item = opRes.rows[0];
+
+    if (hasOpOrigenCol && item.origen_cotizacion === true) {
+      await client.query("ROLLBACK");
+      return NextResponse.json(
+        {
+          success: false,
+          error: "QUOTED_LINE_IMMUTABLE",
+          message: "No se puede modificar un producto o repuesto proveniente de una cotización aprobada. Puede agregar un repuesto adicional o consumir este ítem en taller."
+        },
+        { status: 409 }
+      );
+    }
 
     // 3. Prohibit changing product_id or almacen_id
     if (body.producto_id !== undefined && parseInt(String(body.producto_id), 10) !== item.producto_id) {
@@ -380,9 +400,19 @@ export async function DELETE(
     }
 
     // 2. Lock and verify orden_productos record
+    const opDelColCheck = await client.query<{ column_name: string }>(
+      `SELECT column_name FROM information_schema.columns
+       WHERE table_schema = 'admin' AND table_name = 'orden_productos' AND column_name IN ('origen_cotizacion', 'excluida_alcance')`
+    );
+    const opDelColSet = new Set(opDelColCheck.rows.map((r) => String(r.column_name)));
+    const hasOpDelOrigenCol = opDelColSet.has("origen_cotizacion");
+    const hasOpDelExclCol = opDelColSet.has("excluida_alcance");
+
     const opRes = await client.query(
       `
       SELECT op.orden_producto_id, op.orden_trabajo_id, op.producto_id, op.almacen_id, op.cantidad, op.utilizado, p.nombre, ot.estado_orden_id
+             ${hasOpDelOrigenCol ? ", COALESCE(op.origen_cotizacion, false) AS origen_cotizacion" : ""}
+             ${hasOpDelExclCol ? ", COALESCE(op.excluida_alcance, false) AS excluida_alcance" : ""}
       FROM admin.orden_productos op
       JOIN admin.productos p ON op.producto_id = p.producto_id
       JOIN admin.ordenes_trabajo ot ON op.orden_trabajo_id = ot.orden_trabajo_id
@@ -401,6 +431,18 @@ export async function DELETE(
     }
 
     const item = opRes.rows[0];
+
+    if ((hasOpDelOrigenCol && item.origen_cotizacion === true) || (hasOpDelExclCol && item.excluida_alcance === true)) {
+      await client.query("ROLLBACK");
+      return NextResponse.json(
+        {
+          success: false,
+          error: "QUOTED_LINE_IMMUTABLE",
+          message: "No se puede eliminar físicamente un producto o repuesto proveniente de una cotización aprobada."
+        },
+        { status: 409 }
+      );
+    }
 
     // 3. Reject deletion if product is already consumed
     if (item.utilizado === true) {

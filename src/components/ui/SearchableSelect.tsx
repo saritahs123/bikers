@@ -11,6 +11,8 @@ export interface SearchableSelectOption {
 }
 
 export interface SearchableSelectProps {
+  id?: string;
+  ariaLabelledBy?: string;
   value: string | number;
   onChange: (value: string) => void;
   options: SearchableSelectOption[];
@@ -32,6 +34,8 @@ function normalizeStr(str: string): string {
 }
 
 export function SearchableSelect({
+  id,
+  ariaLabelledBy,
   value,
   onChange,
   options,
@@ -82,6 +86,7 @@ export function SearchableSelect({
       if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
         setIsOpen(false);
         setSearch("");
+        setHighlightedIndex(-1);
       }
     }
     if (isOpen) {
@@ -97,13 +102,10 @@ export function SearchableSelect({
   // Focus search input when opened
   useEffect(() => {
     if (isOpen) {
-      setHighlightedIndex(-1);
       const timer = setTimeout(() => {
         searchInputRef.current?.focus();
       }, 50);
       return () => clearTimeout(timer);
-    } else {
-      setSearch("");
     }
   }, [isOpen]);
 
@@ -121,6 +123,7 @@ export function SearchableSelect({
     onChange(String(val));
     setIsOpen(false);
     setSearch("");
+    setHighlightedIndex(-1);
   };
 
   const handleClear = (e: React.MouseEvent) => {
@@ -136,6 +139,7 @@ export function SearchableSelect({
     if (!isOpen) {
       if (e.key === "Enter" || e.key === "ArrowDown" || e.key === " ") {
         e.preventDefault();
+        setHighlightedIndex(-1);
         setIsOpen(true);
       }
       return;
@@ -162,6 +166,7 @@ export function SearchableSelect({
       e.preventDefault();
       setIsOpen(false);
       setSearch("");
+      setHighlightedIndex(-1);
     }
   };
 
@@ -176,9 +181,22 @@ export function SearchableSelect({
     <div className={`relative ${className}`} ref={containerRef}>
       {/* Trigger Button */}
       <button
+        id={id}
         type="button"
         disabled={disabled}
-        onClick={() => setIsOpen((prev) => !prev)}
+        aria-labelledby={ariaLabelledBy}
+        aria-expanded={isOpen}
+        aria-haspopup="listbox"
+        onClick={() => {
+          if (isOpen) {
+            setIsOpen(false);
+            setSearch("");
+            setHighlightedIndex(-1);
+          } else {
+            setHighlightedIndex(-1);
+            setIsOpen(true);
+          }
+        }}
         onKeyDown={handleKeyDown}
         className={`w-full bg-surface-subtle border ${
           isOpen ? "border-primary/60 ring-1 ring-primary/20" : "border-border"

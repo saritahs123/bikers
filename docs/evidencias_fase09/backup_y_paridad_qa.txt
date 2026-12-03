@@ -1,0 +1,44 @@
+PHASE 09 PREVENTIVE BACKUP & QA REHEARSAL DB PARITY EVIDENCE
+Timestamp (ISO): 2026-12-02T18:59:46.295Z
+Timestamp (Local): Wed Dec 02 2026 14:59:46 GMT-0400 (Atlantic Standard Time)
+Backup File Name: bikers_dbtest_phase09_qa_20261202_120530.dump
+Backup Full Path: C:\Users\UAPA\.gemini\antigravity\brain\a29e17e9-7b26-44bc-8a61-22c832c2853e\scratch\backups\bikers_dbtest_phase09_qa_20261202_120530.dump
+Backup Size (bytes): 1185991
+Backup SHA-256: 827008bb12655ec8f6d78b68531401a9f5e34cb8ae1825b9ec7467c0e6517468
+pg_restore --list exit: 0 (TOC object entries: 1576)
+Previous Backups Preserved (6 before -> 6 after): ["bikers_dbtest_phase08_base.dump","bikers_dbtest_phase09_qa_20261202_115249.dump","bikers_dbtest_phase09_qa_20261202_115812.dump","bikers_dbtest_phase09_qa_20261202_120242.dump","bikers_dbtest_phase09_qa_20261202_120335.dump","bikers_dbtest_phase09_qa_20261202_120530.dump"]
+Existing Databases (before QA DB create): ["bikers_cotizaciones_conversion_final_rehearsal","bikers_cotizaciones_conversion_rehearsal","bikers_cotizaciones_email_rehearsal","bikers_cotizaciones_qa_final_rehearsal","bikers_cotizaciones_rehearsal","bikers_cotizaciones_reportes_rehearsal","bikers_dbtest","postgres"]
+PostgreSQL Roles present locally: [{"rolname":"bikers_test","rolsuper":false,"rolcreatedb":false},{"rolname":"postgres","rolsuper":true,"rolcreatedb":true}]
+
+Source Baseline (bikers_dbtest): {"pg_version":"PostgreSQL 18.6 on x86_64-windows, compiled by msvc-19.44.35229, 64-bit","db":"bikers_dbtest","usr":"bikers_test","tables":97,"sequences":40,"functions":11,"triggers":10,"migrations":54,"cotizaciones":0,"cotizacion_detalle":0,"cotizacion_historial":0,"conversiones":0,"envios":0,"facturas":176,"ot":138,"rec":137}
+Source Numerator 17: [{"empresa_id":1,"tipo_transaccion":"COTIZACION","prefijo":"COT","periodo":"202612","ultimo_numero":0,"longitud_numero":6,"activo":true},{"empresa_id":2,"tipo_transaccion":"COTIZACION","prefijo":"COT","periodo":"202612","ultimo_numero":0,"longitud_numero":6,"activo":true}]
+
+QA Rehearsal Target (bikers_cotizaciones_qa_final_rehearsal): {"pg_version":"PostgreSQL 18.6 on x86_64-windows, compiled by msvc-19.44.35229, 64-bit","db":"bikers_cotizaciones_qa_final_rehearsal","usr":"bikers_test","tables":97,"sequences":40,"functions":11,"triggers":10,"migrations":54,"cotizaciones":0,"cotizacion_detalle":0,"cotizacion_historial":0,"conversiones":0,"envios":0,"facturas":176,"ot":138,"rec":137}
+QA Target Numerator 17: [{"empresa_id":1,"tipo_transaccion":"COTIZACION","prefijo":"COT","periodo":"202612","ultimo_numero":0,"longitud_numero":6,"activo":true},{"empresa_id":2,"tipo_transaccion":"COTIZACION","prefijo":"COT","periodo":"202612","ultimo_numero":0,"longitud_numero":6,"activo":true}]
+
+pg_restore --list sample header (first 25 entries):
+  6; 2615 16390 SCHEMA - admin bikers_test
+  382; 1255 42626 FUNCTION admin fn_trg_cotizacion_conversion_integridad() bikers_test
+  381; 1255 42624 FUNCTION admin fn_trg_cotizacion_detalle_integridad() bikers_test
+  366; 1255 49121 FUNCTION admin fn_trg_cotizacion_envio_email_guard() bikers_test
+  364; 1255 42571 FUNCTION admin fn_trg_cotizacion_historial_inmutable() bikers_test
+  365; 1255 42621 FUNCTION admin fn_trg_cotizaciones_proteccion() bikers_test
+  385; 1255 55837 FUNCTION admin fn_trg_facturas_cotizada_guard() bikers_test
+  379; 1255 19225 FUNCTION admin fn_trg_modulo_sistema_default_codigo() bikers_test
+  380; 1255 19227 FUNCTION admin fn_trg_modulo_sistema_protect_codigo() bikers_test
+  384; 1255 55834 FUNCTION admin fn_trg_ot_linea_cotizada_guard() bikers_test
+  367; 1255 16391 FUNCTION admin generar_codigo_sistema(integer, bigint) bikers_test
+  383; 1255 16392 FUNCTION admin provisionar_codigos_sistema_empresa(integer) bikers_test
+  220; 1259 16393 TABLE admin almacenes bikers_test
+  6883; 0 0 COMMENT admin TABLE almacenes bikers_test
+  6884; 0 0 COMMENT admin COLUMN almacenes.almacen_id bikers_test
+  6885; 0 0 COMMENT admin COLUMN almacenes.codigo bikers_test
+  6886; 0 0 COMMENT admin COLUMN almacenes.nombre bikers_test
+  6887; 0 0 COMMENT admin COLUMN almacenes.estado bikers_test
+  221; 1259 16407 SEQUENCE admin almacenes_almacen_id_seq bikers_test
+  6888; 0 0 SEQUENCE OWNED BY admin almacenes_almacen_id_seq bikers_test
+  222; 1259 16408 TABLE admin area bikers_test
+  6889; 0 0 COMMENT admin TABLE area bikers_test
+  6890; 0 0 COMMENT admin COLUMN area.area_id bikers_test
+  6891; 0 0 COMMENT admin COLUMN area.departamento_id bikers_test
+  6892; 0 0 COMMENT admin COLUMN area.nombre bikers_test

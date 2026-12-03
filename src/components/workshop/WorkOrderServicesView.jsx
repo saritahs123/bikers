@@ -1528,19 +1528,27 @@ export default function WorkOrderServicesView({
                     const isEnProceso = Number(svc.estado_servicio_id) === 2 || svc.estado_servicio_codigo === "EN_PROCESO";
                     const isPausado = Number(svc.estado_servicio_id) === 5 || svc.estado_servicio_codigo === "SUSPENDIDO" || svc.estado_servicio_codigo === "PAUSADO";
                     const isCompletado = Number(svc.estado_servicio_id) === 3 || svc.estado_servicio_codigo === "COMPLETADO";
+                    const isQuotedSvc = Boolean(svc.origen_cotizacion);
+                    const isExcludedSvc = Boolean(svc.excluida_alcance);
 
                     return (
-                      <tr key={`svc-${sId}`} className="hover:bg-hover transition-colors">
+                      <tr key={`svc-${sId}`} className={`hover:bg-hover transition-colors ${isExcludedSvc ? "opacity-65 bg-rose-500/5" : ""}`}>
                         {/* Código */}
                         <td className="p-3.5 pl-4 font-bold text-primary whitespace-nowrap font-mono">
-                          {srvCode}
+                          <span className={isExcludedSvc ? "line-through text-foreground-muted" : ""}>{srvCode}</span>
                         </td>
 
                         {/* Tipo / Descripción */}
                         <td className="p-3.5">
-                          <div className="font-bold text-foreground font-sans text-xs flex items-center gap-2">
-                            <span>{svc.tipo_servicio_nombre}</span>
+                          <div className="font-bold text-foreground font-sans text-xs flex items-center gap-2 flex-wrap">
+                            <span className={isExcludedSvc ? "line-through text-foreground-muted" : ""}>{svc.tipo_servicio_nombre}</span>
                             <span className="px-1.5 py-0.5 text-[9px] font-bold rounded bg-primary/10 text-primary border border-primary/30">SERVICIO</span>
+                            {isQuotedSvc && (
+                              <span className="px-1.5 py-0.5 text-[9px] font-bold rounded bg-sky-500/10 text-sky-500 border border-sky-500/30">COTIZADO</span>
+                            )}
+                            {isExcludedSvc && (
+                              <span className="px-1.5 py-0.5 text-[9px] font-bold rounded bg-rose-500/15 text-rose-500 border border-rose-500/30">EXCLUIDO DEL ALCANCE</span>
+                            )}
                           </div>
                           {svc.observacion_tecnica || svc.tipo_servicio_descripcion ? (
                             <div className="text-[11px] text-foreground-muted line-clamp-1 mt-0.5 font-sans">
@@ -1604,6 +1612,11 @@ export default function WorkOrderServicesView({
 
                         {/* In-Line Operative Actions */}
                         <td className="p-3.5 pr-4 text-center whitespace-nowrap">
+                          {isExcludedSvc ? (
+                            <span className="px-2 py-1 rounded bg-rose-500/10 border border-rose-500/30 text-[10px] font-bold text-rose-500 uppercase">
+                              Excluido
+                            </span>
+                          ) : (
                           <div className="flex items-center justify-center gap-1.5">
                             {/* PENDIENTE Actions */}
                             {isPendiente && (
@@ -1676,8 +1689,13 @@ export default function WorkOrderServicesView({
                               <button
                                 type="button"
                                 onClick={() => handleOpenEditItem(svc, "SERVICIO")}
-                                className="p-1.5 bg-surface-subtle text-foreground-secondary hover:bg-hover hover:text-foreground rounded-lg border border-border transition-colors cursor-pointer"
-                                title="Editar servicio"
+                                disabled={isQuotedSvc}
+                                className={`p-1.5 rounded-lg border transition-colors ${
+                                  isQuotedSvc
+                                    ? "opacity-30 cursor-not-allowed bg-surface-subtle border-border text-foreground-muted"
+                                    : "bg-surface-subtle text-foreground-secondary hover:bg-hover hover:text-foreground border-border cursor-pointer"
+                                }`}
+                                title={isQuotedSvc ? "Servicio cotizado: use Ajuste Comercial Supervisado" : "Editar servicio"}
                                 aria-label="Editar servicio"
                               >
                                 <Pencil className="w-3.5 h-3.5" />
@@ -1689,14 +1707,20 @@ export default function WorkOrderServicesView({
                               <button
                                 type="button"
                                 onClick={() => handleDeleteService(svc)}
-                                className="p-1.5 bg-rose-500/10 border border-rose-500/30 text-rose-500 dark:text-rose-400 hover:bg-rose-500/20 rounded-lg transition-colors cursor-pointer"
-                                title="Eliminar servicio"
+                                disabled={isQuotedSvc}
+                                className={`p-1.5 rounded-lg border transition-colors ${
+                                  isQuotedSvc
+                                    ? "opacity-30 cursor-not-allowed bg-surface-subtle border-border text-foreground-muted"
+                                    : "bg-rose-500/10 border-rose-500/30 text-rose-500 dark:text-rose-400 hover:bg-rose-500/20 cursor-pointer"
+                                }`}
+                                title={isQuotedSvc ? "Servicio cotizado: no eliminable físicamente" : "Eliminar servicio"}
                                 aria-label="Eliminar servicio"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
                               </button>
                             )}
                           </div>
+                          )}
                         </td>
                       </tr>
                     );
@@ -1707,9 +1731,11 @@ export default function WorkOrderServicesView({
                     const prodId = prod.orden_producto_id || prod.id;
                     const prodCode = prod.codigo || prod.codigo_producto || `PRD-${String(prod.producto_id).padStart(3, "0")}`;
                     const prodName = prod.nombre || prod.producto_nombre || "Producto / Repuesto";
-                    const prodQty = Number(prod.cantidad || 1);
+                    const prodQty = Number(prod.cantidad ?? 1);
                     const prodPrice = Number(prod.precio_unitario || 0);
-                    const prodSubtotal = Number(prod.subtotal || prodQty * prodPrice);
+                    const prodSubtotal = Number(prod.subtotal ?? prodQty * prodPrice);
+                    const isQuotedProd = Boolean(prod.origen_cotizacion);
+                    const isExcludedProd = Boolean(prod.excluida_alcance);
                     const isConsumido = Boolean(
                       prod.utilizado === true ||
                       prod.utilizado === "true" ||
@@ -1718,22 +1744,32 @@ export default function WorkOrderServicesView({
                     );
 
                     return (
-                      <tr key={`prod-${prodId}`} className="hover:bg-hover transition-colors">
+                      <tr key={`prod-${prodId}`} className={`hover:bg-hover transition-colors ${isExcludedProd ? "opacity-65 bg-rose-500/5" : ""}`}>
                         {/* Código */}
                         <td className="p-3.5 pl-4 font-bold text-cyan-600 dark:text-cyan-400 whitespace-nowrap font-mono">
-                          {prodCode}
+                          <span className={isExcludedProd ? "line-through text-foreground-muted" : ""}>{prodCode}</span>
                         </td>
 
                         {/* Tipo / Descripción */}
                         <td className="p-3.5">
-                          <div className="font-bold text-foreground font-sans text-xs flex items-center gap-2">
-                            <span className="flex items-center gap-1.5">
+                          <div className="font-bold text-foreground font-sans text-xs flex items-center gap-2 flex-wrap">
+                            <span className={`flex items-center gap-1.5 ${isExcludedProd ? "line-through text-foreground-muted" : ""}`}>
                               <Package className="w-3.5 h-3.5 text-cyan-500 dark:text-cyan-400 shrink-0" />
                               {prodName}
                             </span>
                             <span className="px-1.5 py-0.5 text-[9px] font-bold rounded bg-cyan-500/10 text-cyan-600 dark:text-cyan-400 border border-cyan-500/30">
                               REPUESTO
                             </span>
+                            {isQuotedProd && (
+                              <span className="px-1.5 py-0.5 text-[9px] font-bold rounded bg-sky-500/10 text-sky-500 border border-sky-500/30">
+                                COTIZADO
+                              </span>
+                            )}
+                            {isExcludedProd && (
+                              <span className="px-1.5 py-0.5 text-[9px] font-bold rounded bg-rose-500/15 text-rose-500 border border-rose-500/30">
+                                EXCLUIDO DEL ALCANCE
+                              </span>
+                            )}
                             {prod.almacen_nombre && (
                               <span className="px-1.5 py-0.5 text-[9px] font-medium rounded bg-surface-subtle text-foreground-muted border border-border">
                                 {prod.almacen_nombre}
@@ -1751,7 +1787,11 @@ export default function WorkOrderServicesView({
 
                         {/* Estado del Servicio / Repuesto */}
                         <td className="p-3.5 whitespace-nowrap text-xs text-center">
-                          {isConsumido ? (
+                          {isExcludedProd ? (
+                            <span className="inline-flex items-center px-2 py-0.5 text-[10px] font-bold rounded bg-rose-500/10 text-rose-500 border border-rose-500/30 font-mono">
+                              Excluido
+                            </span>
+                          ) : isConsumido ? (
                             <span className="inline-flex items-center px-2 py-0.5 text-[10px] font-bold rounded bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 font-mono">
                               Consumido
                             </span>
@@ -1791,7 +1831,7 @@ export default function WorkOrderServicesView({
                             </button>
 
                             {/* Botón Reversar (solo si ya fue consumido y la orden se encuentra en reparación) */}
-                            {isConsumido && (
+                            {isConsumido && !isExcludedProd && (
                               <button
                                 type="button"
                                 onClick={() => handleReverseProduct(prod)}
@@ -1813,13 +1853,21 @@ export default function WorkOrderServicesView({
                               <button
                                 type="button"
                                 onClick={() => handleOpenEditItem(prod, "PRODUCTO")}
-                                disabled={!isOrderInRepair || isConsumido}
+                                disabled={!isOrderInRepair || isConsumido || isQuotedProd || isExcludedProd}
                                 className={`p-1.5 rounded-lg border transition-colors ${
-                                  !isOrderInRepair || isConsumido
+                                  !isOrderInRepair || isConsumido || isQuotedProd || isExcludedProd
                                     ? "opacity-30 cursor-not-allowed bg-surface-subtle border-border text-foreground-muted"
                                     : "bg-surface-subtle text-foreground-secondary border-border hover:bg-hover hover:text-foreground cursor-pointer"
                                 }`}
-                                title={isConsumido ? "Repuesto consumido - No puede ser editado" : !isOrderInRepair ? "La orden debe estar en Reparación" : "Editar repuesto"}
+                                title={
+                                  isQuotedProd || isExcludedProd
+                                    ? "Repuesto cotizado: utilice Ajuste Comercial Supervisado"
+                                    : isConsumido
+                                      ? "Repuesto consumido - No puede ser editado"
+                                      : !isOrderInRepair
+                                        ? "La orden debe estar en Reparación"
+                                        : "Editar repuesto"
+                                }
                                 aria-label="Editar repuesto"
                               >
                                 <Pencil className="w-3.5 h-3.5" />
@@ -1831,13 +1879,21 @@ export default function WorkOrderServicesView({
                               <button
                                 type="button"
                                 onClick={() => handleDeleteProduct(prod)}
-                                disabled={!isOrderInRepair || isConsumido}
+                                disabled={!isOrderInRepair || isConsumido || isQuotedProd || isExcludedProd}
                                 className={`p-1.5 rounded-lg border transition-colors ${
-                                  !isOrderInRepair || isConsumido
+                                  !isOrderInRepair || isConsumido || isQuotedProd || isExcludedProd
                                     ? "opacity-30 cursor-not-allowed bg-surface-subtle border-border text-foreground-muted"
                                     : "bg-rose-500/10 border-rose-500/30 text-rose-500 dark:text-rose-400 hover:bg-rose-500/20 cursor-pointer"
                                 }`}
-                                title={isConsumido ? "Repuesto consumido - No puede ser eliminado" : !isOrderInRepair ? "La orden debe estar en Reparación" : "Eliminar repuesto"}
+                                title={
+                                  isQuotedProd || isExcludedProd
+                                    ? "Repuesto cotizado: no eliminable físicamente"
+                                    : isConsumido
+                                      ? "Repuesto consumido - No puede ser eliminado"
+                                      : !isOrderInRepair
+                                        ? "La orden debe estar en Reparación"
+                                        : "Eliminar repuesto"
+                                }
                                 aria-label="Eliminar repuesto"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />

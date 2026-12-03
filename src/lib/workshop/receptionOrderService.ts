@@ -12,6 +12,16 @@ export interface ServiceItemInput {
   tipo_servicio_id: number;
   diagnostico_preliminar?: string | null;
   precio_estimado?: number | string | null;
+  cantidad?: number | string | null;
+  valor_descuento?: number | string | null;
+  subtotal_neto?: number | string | null;
+  cotizacion_detalle_id?: number | null;
+  origen_cotizacion?: boolean;
+  descuento_manual_cotizado?: number | string | null;
+  descuento_nivel_cotizado?: number | string | null;
+  precio_unitario_cotizado?: number | string | null;
+  cantidad_cotizada?: number | string | null;
+  descripcion_override?: string | null;
   bicicleta_componente_id?: number | null;
   nuevo_componente?: {
     categoria_componente_id: number | string;
@@ -27,6 +37,14 @@ export interface ProductItemInput {
   cantidad: number | string;
   precio_unitario?: number | string | null;
   observacion?: string | null;
+  valor_descuento?: number | string | null;
+  subtotal_neto?: number | string | null;
+  cotizacion_detalle_id?: number | null;
+  origen_cotizacion?: boolean;
+  descuento_manual_cotizado?: number | string | null;
+  descuento_nivel_cotizado?: number | string | null;
+  precio_unitario_cotizado?: number | string | null;
+  cantidad_cotizada?: number | string | null;
 }
 
 export interface ReceptionWorkOrderPayload {
@@ -54,6 +72,21 @@ export interface ReceptionWorkOrderPayload {
   ipFirma?: string;
 }
 
+export interface QuoteOrderContext {
+  cotizacion_id: number;
+  cotizacion_codigo: string;
+  nivel_cliente_cotizado_id: number | null;
+  porciento_desc_servicio_cotizado: number;
+  porciento_desc_producto_cotizado: number;
+  porciento_impuesto_cotizado: number;
+}
+
+export interface ReceptionWorkOrderExecutionOptions {
+  externalClient?: PoolClient;
+  deferPostCommitEffects?: boolean;
+  quoteContext?: QuoteOrderContext;
+}
+
 export interface ReceptionWorkOrderResult {
   recepcion_id: number;
   codigo_recepcion: string;
@@ -61,6 +94,7 @@ export interface ReceptionWorkOrderResult {
   codigo_orden: string | null;
   is_replay: boolean;
   mensaje: string;
+  postCommitEffects?: () => Promise<void>;
 }
 
 function cleanFecha(val: any): string | null {
@@ -89,8 +123,17 @@ function cleanFecha(val: any): string | null {
 export async function executeReceptionWithWorkOrder(
   payload: ReceptionWorkOrderPayload,
   session: { usuario_id: number; empresa_id: number; email?: string },
-  req?: any
+  req?: any,
+  options?: ReceptionWorkOrderExecutionOptions
 ): Promise<ReceptionWorkOrderResult> {
+  const runQuery = async <T = any>(sql: string, params?: any[]): Promise<T[]> => {
+    if (options?.externalClient) {
+      const res = await options.externalClient.query(sql, params);
+      return (res.rows || []) as T[];
+    }
+    return query<T>(sql, params);
+  };
+
   const cliente_id = parseInt(String(payload.cliente_id), 10);
   const bicicleta_id = parseInt(String(payload.bicicleta_id), 10);
 
@@ -109,7 +152,7 @@ export async function executeReceptionWithWorkOrder(
   }
 
   // Multitenant Check: Client
-  const clientCheck = await query<any>(
+  const clientCheck = await runQuery<any>(
     `SELECT cliente_id, empresa_id FROM admin.clientes WHERE cliente_id = $1 AND fecha_eliminacion IS NULL LIMIT 1`,
     [cliente_id]
   );
@@ -122,7 +165,7 @@ export async function executeReceptionWithWorkOrder(
   }
 
   // Multitenant Check: Bicycle ownership
-  const bikeCheck = await query<any>(
+  const bikeCheck = await runQuery<any>(
     `SELECT bicicleta_id, cliente_id FROM admin.bicicletas WHERE bicicleta_id = $1 AND fecha_eliminacion IS NULL LIMIT 1`,
     [bicicleta_id]
   );
@@ -142,14 +185,16 @@ export async function executeReceptionWithWorkOrder(
   }
 
   const isDirectWorkOrder = Boolean(payload.is_direct_work_order);
+  const quoteContext = options?.quoteContext;
+  const allowSchedulingFields = !isDirectWorkOrder || Boolean(quoteContext);
 
-  // Mechanic Verification (if provided and not direct work order)
-  const mecanico_id = isDirectWorkOrder
+  // Mechanic Verification (if provided and allowed)
+  const mecanico_id = !allowSchedulingFields
     ? null
     : (payload.mecanico_id ? parseInt(String(payload.mecanico_id), 10) : null);
 
   if (mecanico_id && !isNaN(mecanico_id)) {
-    const mecCheck = await query<any>(
+    const mecCheck = await runQuery<any>(
       `SELECT u.usuario_id
        FROM admin.usuario u
        LEFT JOIN admin.tipo_usuario tu ON tu.tipo_usuario_id = u.tipo_usuario_id
@@ -175,7 +220,7 @@ export async function executeReceptionWithWorkOrder(
   const observaciones_cliente = (payload.observaciones_cliente || "").trim();
   const observaciones_recepcion = (payload.observaciones_recepcion || "").trim();
   const obs_interna_ot = (payload.observacion_interna_ot || "").trim();
-  const fechaPrometida = isDirectWorkOrder ? null : cleanFecha(payload.fecha_prometida);
+  const fechaPrometida = !allowSchedulingFields ? null : cleanFecha(payload.fecha_prometida);
 
   const presupuesto_estimado_input = payload.presupuesto_estimado !== undefined && payload.presupuesto_estimado !== null
     ? parseFloat(String(payload.presupuesto_estimado))
@@ -203,7 +248,7 @@ export async function executeReceptionWithWorkOrder(
     const s = servicios[idx];
     const compId = s.bicicleta_componente_id ? parseInt(String(s.bicicleta_componente_id), 10) : null;
     if (compId && !isNaN(compId) && compId > 0) {
-      const compCheck = await query<any>(
+      const compCheck = await runQuery<any>(
         `SELECT bicicleta_componente_id
          FROM admin.bicicleta_componentes
          WHERE bicicleta_componente_id = $1
@@ -256,8 +301,15 @@ export async function executeReceptionWithWorkOrder(
   const userAgent = payload.userAgent || "Navegador Web";
   const ipFirma = payload.ipFirma || "127.0.0.1";
 
-  // Execute unified atomic database transaction
-  const resultData = await withTransaction(async (client: PoolClient) => {
+  // Execute unified atomic database transaction (reusing outer transaction if provided)
+  const runTransactional = async <T>(fn: (c: PoolClient) => Promise<T>): Promise<T> => {
+    if (options?.externalClient) {
+      return fn(options.externalClient);
+    }
+    return withTransaction(fn);
+  };
+
+  const resultData = await runTransactional(async (client: PoolClient) => {
     // 0. Advisory Lock for strict concurrency serialization
     await client.query(`SELECT pg_advisory_xact_lock(7004)`);
 
@@ -487,12 +539,21 @@ export async function executeReceptionWithWorkOrder(
 
         const typeRow = catTypeRes.rows[0] || {};
         const sCode = typeRow.codigo || null;
-        const sName = typeRow.nombre || `Servicio #${s_tipo_id}`;
+        const sName = (s.descripcion_override || "").trim() || typeRow.nombre || `Servicio #${s_tipo_id}`;
+        const sQty = s.cantidad !== undefined && s.cantidad !== null && s.cantidad !== ""
+          ? Number(s.cantidad)
+          : 1;
         const sPrice = s.precio_estimado !== undefined && s.precio_estimado !== null && s.precio_estimado !== ""
           ? Number(s.precio_estimado)
           : Number(typeRow.precio_base || 0);
+        const sDiscount = s.valor_descuento !== undefined && s.valor_descuento !== null && s.valor_descuento !== ""
+          ? Math.round(Number(s.valor_descuento) * 100) / 100
+          : 0;
+        const sSubtotalNeto = s.subtotal_neto !== undefined && s.subtotal_neto !== null && s.subtotal_neto !== ""
+          ? Math.round(Number(s.subtotal_neto) * 100) / 100
+          : Math.max(0, Math.round((sQty * sPrice - sDiscount) * 100) / 100);
 
-        subtotal_servicios += sPrice;
+        subtotal_servicios = Math.round((subtotal_servicios + sSubtotalNeto) * 100) / 100;
 
         let compId = s.bicicleta_componente_id ? parseInt(String(s.bicicleta_componente_id), 10) : null;
 
@@ -595,9 +656,18 @@ export async function executeReceptionWithWorkOrder(
           tipo_servicio_id: s_tipo_id,
           codigo: sCode,
           nombre: sName,
+          cantidad: sQty,
           precio: sPrice,
+          valor_descuento: sDiscount,
+          subtotal: sSubtotalNeto,
           bicicleta_componente_id: compId && !isNaN(compId) ? compId : null,
-          diagnostico: (s.diagnostico_preliminar || "").trim() || null
+          diagnostico: (s.diagnostico_preliminar || "").trim() || null,
+          cotizacion_detalle_id: s.cotizacion_detalle_id ?? null,
+          origen_cotizacion: Boolean(s.origen_cotizacion),
+          descuento_manual_cotizado: s.descuento_manual_cotizado != null ? Number(s.descuento_manual_cotizado) : 0,
+          descuento_nivel_cotizado: s.descuento_nivel_cotizado != null ? Number(s.descuento_nivel_cotizado) : 0,
+          precio_unitario_cotizado: s.precio_unitario_cotizado != null ? Number(s.precio_unitario_cotizado) : null,
+          cantidad_cotizada: s.cantidad_cotizada != null ? Number(s.cantidad_cotizada) : null
         });
       }
 
@@ -670,8 +740,16 @@ export async function executeReceptionWithWorkOrder(
             ? Number(p.precio_unitario)
             : Number(prodRow.precio_venta || 0);
 
-          const lineSubtotal = Math.round(p_qty * unitPrice * 100) / 100;
-          subtotal_productos += lineSubtotal;
+          const pValorDescuento =
+            p.valor_descuento !== undefined && p.valor_descuento !== null && p.valor_descuento !== "" && !isNaN(Number(p.valor_descuento)) && Number(p.valor_descuento) >= 0
+              ? Math.round(Number(p.valor_descuento) * 100) / 100
+              : 0;
+
+          const lineSubtotal =
+            p.subtotal_neto !== undefined && p.subtotal_neto !== null && p.subtotal_neto !== "" && !isNaN(Number(p.subtotal_neto)) && Number(p.subtotal_neto) >= 0
+              ? Math.round(Number(p.subtotal_neto) * 100) / 100
+              : Math.max(0, Math.round((p_qty * unitPrice - pValorDescuento) * 100) / 100);
+          subtotal_productos = Math.round((subtotal_productos + lineSubtotal) * 100) / 100;
 
           const pAlmId = p.almacen_id ? parseInt(String(p.almacen_id), 10) : defaultAlmacenId;
 
@@ -680,8 +758,16 @@ export async function executeReceptionWithWorkOrder(
             almacen_id: pAlmId,
             cantidad: p_qty,
             precio_unitario: unitPrice,
+            valor_descuento: pValorDescuento,
+            subtotal_neto: lineSubtotal,
             subtotal: lineSubtotal,
-            observacion: (p.observacion || "").trim() || null
+            observacion: (p.observacion || "").trim() || null,
+            cotizacion_detalle_id: p.cotizacion_detalle_id ?? null,
+            origen_cotizacion: Boolean(p.origen_cotizacion),
+            descuento_manual_cotizado: p.descuento_manual_cotizado != null ? Number(p.descuento_manual_cotizado) : 0,
+            descuento_nivel_cotizado: p.descuento_nivel_cotizado != null ? Number(p.descuento_nivel_cotizado) : 0,
+            precio_unitario_cotizado: p.precio_unitario_cotizado != null ? Number(p.precio_unitario_cotizado) : null,
+            cantidad_cotizada: p.cantidad_cotizada != null ? Number(p.cantidad_cotizada) : null
           });
         }
       }
@@ -729,29 +815,80 @@ export async function executeReceptionWithWorkOrder(
 
       // Insert Work Order persisting primary assigned mechanic on admin.ordenes_trabajo.mecanico_id
       // and promised delivery date on admin.ordenes_trabajo.fecha_entrega_estimada
-      const otInsertRes = await client.query(
-        `INSERT INTO admin.ordenes_trabajo (
-          codigo_orden, recepcion_id, cliente_id, bicicleta_id,
-          estado_orden_id, prioridad_orden_id, descripcion_cliente, diagnostico_inicial,
-          observacion_interna, fecha_recepcion, fecha_entrega_estimada,
-          subtotal_servicios, subtotal_productos, subtotal_general, total_orden,
-          mecanico_id, usuario_registro, activo, fecha_registro
-        ) VALUES (
-          $1, $2, $3, $4,
-          $5, $6, $7, $8,
-          $9, NOW(), $10,
-          $11, $12, $13, $14,
-          $15, $16, true, NOW()
-        ) RETURNING orden_trabajo_id`,
-        [
-          codigo_orden, recepcion_id, cliente_id, bicicleta_id,
-          estado_orden_id, prioridad_orden_id, observaciones_cliente || null, consolidated_diagnostico || null,
-          obs_interna_ot || null, fechaPrometida || null,
-          subtotal_servicios, subtotal_productos, subtotal_general, total_orden,
-          mecanico_id || null,
-          session.usuario_id
-        ]
-      );
+      let hasQuoteOtCols = false;
+      if (quoteContext) {
+        const otColCheck = await client.query(
+          `SELECT COUNT(*)::int AS cnt
+           FROM information_schema.columns
+           WHERE table_schema = 'admin'
+             AND table_name = 'ordenes_trabajo'
+             AND column_name IN (
+               'origen_cotizacion_id', 'cotizacion_codigo', 'nivel_cliente_cotizado_id',
+               'porciento_desc_servicio_cotizado', 'porciento_desc_producto_cotizado', 'porciento_impuesto_cotizado'
+             )`
+        );
+        hasQuoteOtCols = parseInt(String(otColCheck.rows[0]?.cnt ?? "0"), 10) === 6;
+      }
+
+      const otInsertRes = quoteContext && hasQuoteOtCols
+        ? await client.query(
+            `INSERT INTO admin.ordenes_trabajo (
+              codigo_orden, recepcion_id, cliente_id, bicicleta_id,
+              estado_orden_id, prioridad_orden_id, descripcion_cliente, diagnostico_inicial,
+              observacion_interna, fecha_recepcion, fecha_entrega_estimada,
+              subtotal_servicios, subtotal_productos, subtotal_general, total_orden,
+              mecanico_id,
+              origen_cotizacion_id, cotizacion_codigo, nivel_cliente_cotizado_id,
+              porciento_desc_servicio_cotizado, porciento_desc_producto_cotizado, porciento_impuesto_cotizado,
+              usuario_registro, activo, fecha_registro
+            ) VALUES (
+              $1, $2, $3, $4,
+              $5, $6, $7, $8,
+              $9, NOW(), $10,
+              $11, $12, $13, $14,
+              $15,
+              $16, $17, $18,
+              $19, $20, $21,
+              $22, true, NOW()
+            ) RETURNING orden_trabajo_id`,
+            [
+              codigo_orden, recepcion_id, cliente_id, bicicleta_id,
+              estado_orden_id, prioridad_orden_id, observaciones_cliente || null, consolidated_diagnostico || null,
+              obs_interna_ot || null, fechaPrometida || null,
+              subtotal_servicios, subtotal_productos, subtotal_general, total_orden,
+              mecanico_id || null,
+              quoteContext.cotizacion_id,
+              quoteContext.cotizacion_codigo,
+              quoteContext.nivel_cliente_cotizado_id,
+              quoteContext.porciento_desc_servicio_cotizado,
+              quoteContext.porciento_desc_producto_cotizado,
+              quoteContext.porciento_impuesto_cotizado,
+              session.usuario_id
+            ]
+          )
+        : await client.query(
+            `INSERT INTO admin.ordenes_trabajo (
+              codigo_orden, recepcion_id, cliente_id, bicicleta_id,
+              estado_orden_id, prioridad_orden_id, descripcion_cliente, diagnostico_inicial,
+              observacion_interna, fecha_recepcion, fecha_entrega_estimada,
+              subtotal_servicios, subtotal_productos, subtotal_general, total_orden,
+              mecanico_id, usuario_registro, activo, fecha_registro
+            ) VALUES (
+              $1, $2, $3, $4,
+              $5, $6, $7, $8,
+              $9, NOW(), $10,
+              $11, $12, $13, $14,
+              $15, $16, true, NOW()
+            ) RETURNING orden_trabajo_id`,
+            [
+              codigo_orden, recepcion_id, cliente_id, bicicleta_id,
+              estado_orden_id, prioridad_orden_id, observaciones_cliente || null, consolidated_diagnostico || null,
+              obs_interna_ot || null, fechaPrometida || null,
+              subtotal_servicios, subtotal_productos, subtotal_general, total_orden,
+              mecanico_id || null,
+              session.usuario_id
+            ]
+          );
       const orden_trabajo_id = otInsertRes.rows[0].orden_trabajo_id;
 
       // Update Reception linkage
@@ -773,27 +910,71 @@ export async function executeReceptionWithWorkOrder(
       );
       if (estAppRes.rows.length > 0) estado_aprobacion_id = estAppRes.rows[0].estado_aprobacion_id;
 
+      // Detectar columnas de trazabilidad 054 en admin.orden_servicios
+      let hasQuoteServCols = false;
+      if (quoteContext) {
+        const osColCheck = await client.query(
+          `SELECT COUNT(*)::int AS cnt
+           FROM information_schema.columns
+           WHERE table_schema = 'admin'
+             AND table_name = 'orden_servicios'
+             AND column_name IN (
+               'cotizacion_detalle_id', 'origen_cotizacion', 'descuento_manual_cotizado',
+               'descuento_nivel_cotizado', 'precio_unitario_cotizado', 'cantidad_cotizada'
+             )`
+        );
+        hasQuoteServCols = parseInt(String(osColCheck.rows[0]?.cnt ?? "0"), 10) === 6;
+      }
+
       // Insert Services for the Work Order
       for (let idx = 0; idx < preparedServicesData.length; idx++) {
         const sData = preparedServicesData[idx];
         const codigoServicio = sData.codigo || `SRV-${String(idx + 1).padStart(3, "0")}`;
 
-        await client.query(
-          `INSERT INTO admin.orden_servicios (
-            orden_trabajo_id, tipo_servicio_id, estado_orden_servicio_id, estado_aprobacion_id,
-            secuencia, codigo_servicio, descripcion_servicio, observacion_tecnica, cantidad,
-            precio_unitario, subtotal, bicicleta_componente_id, usuario_id, usuario_registro, activo, fecha_registro
-          ) VALUES (
-            $1, $2, $3, $4,
-            $5, $6, $7, $8, 1,
-            $9, $9, $10, NULL, $11, true, NOW()
-          ) RETURNING orden_servicio_id, codigo_servicio`,
-          [
-            orden_trabajo_id, sData.tipo_servicio_id, estado_orden_servicio_id, estado_aprobacion_id,
-            idx + 1, codigoServicio, sData.nombre, sData.diagnostico,
-            sData.precio, sData.bicicleta_componente_id, session.usuario_id
-          ]
-        );
+        if (quoteContext && hasQuoteServCols) {
+          await client.query(
+            `INSERT INTO admin.orden_servicios (
+              orden_trabajo_id, tipo_servicio_id, estado_orden_servicio_id, estado_aprobacion_id,
+              secuencia, codigo_servicio, descripcion_servicio, observacion_tecnica, cantidad,
+              precio_unitario, porcentaje_descuento, valor_descuento, subtotal,
+              cotizacion_detalle_id, origen_cotizacion, descuento_manual_cotizado,
+              descuento_nivel_cotizado, precio_unitario_cotizado, cantidad_cotizada,
+              bicicleta_componente_id, usuario_id, usuario_registro, activo, fecha_registro
+            ) VALUES (
+              $1, $2, $3, $4,
+              $5, $6, $7, $8, $9,
+              $10, 0, $11, $12,
+              $13, $14, $15,
+              $16, $17, $18,
+              $19, NULL, $20, true, NOW()
+            ) RETURNING orden_servicio_id, codigo_servicio`,
+            [
+              orden_trabajo_id, sData.tipo_servicio_id, estado_orden_servicio_id, estado_aprobacion_id,
+              idx + 1, codigoServicio, sData.nombre, sData.diagnostico, sData.cantidad,
+              sData.precio, sData.valor_descuento, sData.subtotal,
+              sData.cotizacion_detalle_id, sData.origen_cotizacion, sData.descuento_manual_cotizado,
+              sData.descuento_nivel_cotizado, sData.precio_unitario_cotizado, sData.cantidad_cotizada,
+              sData.bicicleta_componente_id, session.usuario_id
+            ]
+          );
+        } else {
+          await client.query(
+            `INSERT INTO admin.orden_servicios (
+              orden_trabajo_id, tipo_servicio_id, estado_orden_servicio_id, estado_aprobacion_id,
+              secuencia, codigo_servicio, descripcion_servicio, observacion_tecnica, cantidad,
+              precio_unitario, valor_descuento, subtotal, bicicleta_componente_id, usuario_id, usuario_registro, activo, fecha_registro
+            ) VALUES (
+              $1, $2, $3, $4,
+              $5, $6, $7, $8, $9,
+              $10, $11, $12, $13, NULL, $14, true, NOW()
+            ) RETURNING orden_servicio_id, codigo_servicio`,
+            [
+              orden_trabajo_id, sData.tipo_servicio_id, estado_orden_servicio_id, estado_aprobacion_id,
+              idx + 1, codigoServicio, sData.nombre, sData.diagnostico, sData.cantidad,
+              sData.precio, sData.valor_descuento, sData.subtotal, sData.bicicleta_componente_id, session.usuario_id
+            ]
+          );
+        }
       }
 
       // Atomically validate stock, acquire deterministic locks, increment reservations, and insert admin.orden_productos
@@ -805,6 +986,8 @@ export async function executeReceptionWithWorkOrder(
           usuarioId: session.usuario_id,
           productos: preparedProductsData
         });
+      }
+      if (preparedProductsData.length > 0 || Boolean(quoteContext)) {
         await recalculateWorkOrderTotals(client, orden_trabajo_id, session.usuario_id);
       }
 
@@ -901,34 +1084,39 @@ export async function executeReceptionWithWorkOrder(
     ? "Recepción registrada exitosamente y Orden de Trabajo generada."
     : "Recepción de bicicleta registrada exitosamente.";
 
-  // Post-commit non-critical user activity logging
-  if (!resultData.is_replay) {
-    const activityDesc = isDirectWorkOrder
-      ? `Orden de trabajo ${resultData.codigo_orden} creada exitosamente (Recepción ${resultData.codigo_recepcion}, Cliente #${cliente_id}, Bicicleta #${bicicleta_id})`
-      : `Recepción ${resultData.codigo_recepcion} creada exitosamente (Cliente #${cliente_id}, Bicicleta #${bicicleta_id}${resultData.orden_trabajo_id ? `, Orden ${resultData.codigo_orden}` : ""})`;
+  const runPostCommitEffects = async () => {
+    if (!resultData.is_replay) {
+      const activityDesc = isDirectWorkOrder
+        ? `Orden de trabajo ${resultData.codigo_orden} creada exitosamente (Recepción ${resultData.codigo_recepcion}, Cliente #${cliente_id}, Bicicleta #${bicicleta_id})`
+        : `Recepción ${resultData.codigo_recepcion} creada exitosamente (Cliente #${cliente_id}, Bicicleta #${bicicleta_id}${resultData.orden_trabajo_id ? `, Orden ${resultData.codigo_orden}` : ""})`;
 
-    await recordUserActivity({
-      userId: session.usuario_id,
-      modulo: isDirectWorkOrder ? "TALLER_ORDENES" : "TALLER_RECEPCIONES",
-      evento: isDirectWorkOrder ? "WORK_ORDER_DIRECT_CREATED" : "RECEPTION_CREATED",
-      descripcion: activityDesc,
-      resultado: "Exitoso",
-      req
-    }).catch((err) => console.error("Error logging user activity:", err));
+      await recordUserActivity({
+        userId: session.usuario_id,
+        modulo: isDirectWorkOrder ? "TALLER_ORDENES" : "TALLER_RECEPCIONES",
+        evento: isDirectWorkOrder ? "WORK_ORDER_DIRECT_CREATED" : "RECEPTION_CREATED",
+        descripcion: activityDesc,
+        resultado: "Exitoso",
+        req
+      }).catch((err) => console.error("Error logging user activity:", err));
 
-    if (resultData.orden_trabajo_id) {
-      try {
-        const origin = req ? (req.nextUrl?.origin || (typeof req.headers?.get === "function" ? req.headers.get("origin") : undefined) || undefined) : undefined;
-        await sendWelcomeNotification({
-          ordenTrabajoId: resultData.orden_trabajo_id,
-          usuarioId: session.usuario_id,
-          empresaId: session.empresa_id,
-          baseUrl: origin,
-        });
-      } catch (err) {
-        console.error("[receptionOrderService] Error al enviar notificación de bienvenida SMS:", err);
+      if (resultData.orden_trabajo_id) {
+        try {
+          const origin = req ? (req.nextUrl?.origin || (typeof req.headers?.get === "function" ? req.headers.get("origin") : undefined) || undefined) : undefined;
+          await sendWelcomeNotification({
+            ordenTrabajoId: resultData.orden_trabajo_id,
+            usuarioId: session.usuario_id,
+            empresaId: session.empresa_id,
+            baseUrl: origin,
+          });
+        } catch (err) {
+          console.error("[receptionOrderService] Error al enviar notificación de bienvenida SMS:", err);
+        }
       }
     }
+  };
+
+  if (!options?.deferPostCommitEffects) {
+    await runPostCommitEffects();
   }
 
   return {
@@ -937,6 +1125,7 @@ export async function executeReceptionWithWorkOrder(
     orden_trabajo_id: resultData.orden_trabajo_id,
     codigo_orden: resultData.codigo_orden,
     is_replay: resultData.is_replay,
-    mensaje: successMessage
+    mensaje: successMessage,
+    ...(options?.deferPostCommitEffects ? { postCommitEffects: runPostCommitEffects } : {})
   };
 }
