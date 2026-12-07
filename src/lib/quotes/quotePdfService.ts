@@ -10,7 +10,8 @@
 
 import jsPDF, { GState } from "jspdf";
 import autoTable from "jspdf-autotable";
-import { QuotePdfDocumentData } from "./quotePdfTypes";
+import { COMPANY_LOGO_BASE64 } from "@/lib/assets/logoBase64";
+import { QuotePdfCompanyData, QuotePdfDocumentData } from "./quotePdfTypes";
 
 interface AutoTableDoc extends jsPDF {
   lastAutoTable?: {
@@ -84,8 +85,50 @@ export function buildQuotePdfFileName(data: Pick<QuotePdfDocumentData, "estado_c
   return `Cotizacion_${cleanCode || "Documento"}.pdf`;
 }
 
+const LEGACY_DARK_RIDELAB_LOGO_FINGERPRINTS = new Set<string>([
+  // Logotipo JPEG con fondo negro almacenado en admin.empresa para RideLab
+  "76467|data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEAYABgA|o5o9wK1FWf7LvP+fSf/v23+FH9l3n/AD|UBcKKKKAuFFFFAXCiiigLhRRRQFz/9k=",
+  // public/ridelab-logo-dark.png (subtítulo blanco diseñado para fondo oscuro)
+  "102622|data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAA5|7AHLMs+uDUA5whoPBrA+V6/tpf3YM+wV|/wOf2BSmJs9kpgAAAABJRU5ErkJggg==",
+]);
+
+function getLogoFingerprint(dataUri: string): string {
+  const trimmed = dataUri.trim();
+  const mid = Math.floor(trimmed.length / 2);
+  return `${trimmed.length}|${trimmed.slice(0, 48)}|${trimmed.slice(mid, mid + 32)}|${trimmed.slice(-32)}`;
+}
+
 function extractImageFormat(dataUri: string): "PNG" | "JPEG" {
   return dataUri.toLowerCase().startsWith("data:image/png") ? "PNG" : "JPEG";
+}
+
+/**
+ * Resuelve el logotipo adecuado para fondo blanco A4 manteniendo soporte multiempresa:
+ * si la empresa utiliza la variante oscura de RideLab (JPEG con fondo negro o PNG oscuro),
+ * emplea el PNG oficial transparente para documentos claros (`COMPANY_LOGO_BASE64`).
+ */
+export function resolveQuotePdfLogo(
+  empresa: Pick<QuotePdfCompanyData, "empresa_id" | "nombre_comercial" | "logotipo_data_uri">
+): { dataUri: string; isTransparentRideLabAsset: boolean } | null {
+  const raw = empresa.logotipo_data_uri?.trim();
+  if (!raw) return null;
+
+  const isRideLabBrand =
+    empresa.empresa_id === 1 || /\bride\s*lab\b/i.test(empresa.nombre_comercial || "");
+  const isJpeg = /^data:image\/(?:jpeg|jpg);base64,/i.test(raw);
+  const isLegacyDarkVariant = LEGACY_DARK_RIDELAB_LOGO_FINGERPRINTS.has(getLogoFingerprint(raw));
+
+  if (isLegacyDarkVariant || (isRideLabBrand && isJpeg)) {
+    return {
+      dataUri: COMPANY_LOGO_BASE64,
+      isTransparentRideLabAsset: true,
+    };
+  }
+
+  return {
+    dataUri: raw,
+    isTransparentRideLabAsset: raw === COMPANY_LOGO_BASE64,
+  };
 }
 
 export function generateQuoteA4Pdf(data: QuotePdfDocumentData): jsPDF {
@@ -110,17 +153,22 @@ export function generateQuoteA4Pdf(data: QuotePdfDocumentData): jsPDF {
   let currentY = 14;
   const isDraft = data.estado_codigo === "BORRADOR";
 
-  // 1. ENCABEZADO CORPORATIVO (por empresa propietaria, nunca hardcodeado)
+  // 1. ENCABEZADO CORPORATIVO (por empresa propietaria; adapta variante oscura a fondo blanco)
+  const resolvedLogo = resolveQuotePdfLogo(data.empresa);
   let logoRendered = false;
-  if (data.empresa.logotipo_data_uri) {
+  if (resolvedLogo) {
     try {
+      const logoWidth = resolvedLogo.isTransparentRideLabAsset ? 35 : 32;
+      const logoHeight = resolvedLogo.isTransparentRideLabAsset ? 12.2 : 12.9;
       doc.addImage(
-        data.empresa.logotipo_data_uri,
-        extractImageFormat(data.empresa.logotipo_data_uri),
+        resolvedLogo.dataUri,
+        extractImageFormat(resolvedLogo.dataUri),
         marginX,
         currentY - 2,
-        32,
-        12.9
+        logoWidth,
+        logoHeight,
+        undefined,
+        "FAST"
       );
       logoRendered = true;
     } catch {

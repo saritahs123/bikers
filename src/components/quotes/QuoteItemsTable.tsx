@@ -4,6 +4,10 @@ import React from "react";
 import { Package, Wrench, Trash2 } from "lucide-react";
 import { formatMoneyRD } from "@/components/quotes/quoteFormatters";
 import {
+  AssignedProductWarehouse,
+  getAssignedProductWarehouses,
+} from "@/components/quotes/quoteWarehouseHelpers";
+import {
   CalculatedQuoteLineDto,
   QuoteCatalogsResponseDto,
   QuoteDetailLinePublicDto,
@@ -29,6 +33,90 @@ interface ReadonlyModeProps {
 }
 
 type QuoteItemsTableProps = EditableModeProps | ReadonlyModeProps;
+
+interface EditableLineWarehouseProps {
+  lineIndex: number;
+  line: QuoteDraftLineRow;
+  assignedWarehouses: AssignedProductWarehouse[];
+  allWarehouses: QuoteCatalogsResponseDto["almacenes"];
+  almacenNameMap: Map<number, string>;
+  disabled?: boolean;
+  onChange: (localKey: string, almacenId: number | null) => void;
+}
+
+function EditableLineWarehouse({
+  lineIndex,
+  line,
+  assignedWarehouses,
+  allWarehouses,
+  almacenNameMap,
+  disabled,
+  onChange,
+}: EditableLineWarehouseProps) {
+  if (
+    assignedWarehouses.length === 1 &&
+    line.almacen_id === assignedWarehouses[0].almacen_id
+  ) {
+    return (
+      <span className="block font-mono text-[11px] text-foreground-muted">
+        {assignedWarehouses[0].label}
+      </span>
+    );
+  }
+
+  const hasLegacyOtherWarehouse =
+    line.almacen_id !== null &&
+    assignedWarehouses.length > 0 &&
+    !assignedWarehouses.some((a) => a.almacen_id === line.almacen_id);
+
+  const selectClass =
+    "block w-full max-w-[200px] rounded-md border border-border bg-input px-2 py-1 text-[11px] font-mono text-foreground focus:outline-none focus:border-primary";
+
+  if (assignedWarehouses.length > 0) {
+    return (
+      <select
+        aria-label={`Almacén de línea ${lineIndex + 1}`}
+        value={line.almacen_id ? String(line.almacen_id) : ""}
+        onChange={(e) =>
+          onChange(line.localKey, e.target.value ? Number(e.target.value) : null)
+        }
+        disabled={disabled}
+        className={selectClass}
+      >
+        {line.almacen_id === null && <option value="">Sin almacén</option>}
+        {hasLegacyOtherWarehouse && line.almacen_id !== null && (
+          <option value={String(line.almacen_id)}>
+            {almacenNameMap.get(line.almacen_id) || `Almacén #${line.almacen_id}`}
+          </option>
+        )}
+        {assignedWarehouses.map((a) => (
+          <option key={a.almacen_id} value={String(a.almacen_id)}>
+            {a.label}
+          </option>
+        ))}
+      </select>
+    );
+  }
+
+  return (
+    <select
+      aria-label={`Almacén de línea ${lineIndex + 1}`}
+      value={line.almacen_id ? String(line.almacen_id) : ""}
+      onChange={(e) =>
+        onChange(line.localKey, e.target.value ? Number(e.target.value) : null)
+      }
+      disabled={disabled}
+      className={selectClass}
+    >
+      <option value="">Sin almacén</option>
+      {allWarehouses.map((a) => (
+        <option key={a.almacen_id} value={String(a.almacen_id)}>
+          {a.codigo} — {a.nombre}
+        </option>
+      ))}
+    </select>
+  );
+}
 
 export function QuoteItemsTable(props: QuoteItemsTableProps) {
   const almacenNameMap = new Map<number, string>();
@@ -76,6 +164,10 @@ export function QuoteItemsTable(props: QuoteItemsTableProps) {
                   line.tipo_linea === "PRODUCTO" && line.producto_id
                     ? productById.get(line.producto_id)
                     : undefined;
+                const assignedWarehouses =
+                  line.tipo_linea === "PRODUCTO" && prodInfo
+                    ? getAssignedProductWarehouses(prodInfo, props.almacenes)
+                    : [];
                 const isIntOnly =
                   line.tipo_linea === "PRODUCTO" &&
                   (prodInfo ? !prodInfo.permite_decimales : line.permite_decimales === false);
@@ -107,25 +199,15 @@ export function QuoteItemsTable(props: QuoteItemsTableProps) {
                         {line.tipo_linea}
                       </span>
                       {line.tipo_linea === "PRODUCTO" && (
-                        <select
-                          aria-label={`Almacén de línea ${idx + 1}`}
-                          value={line.almacen_id ? String(line.almacen_id) : ""}
-                          onChange={(e) =>
-                            props.onUpdateWarehouse(
-                              line.localKey,
-                              e.target.value ? Number(e.target.value) : null
-                            )
-                          }
+                        <EditableLineWarehouse
+                          lineIndex={idx}
+                          line={line}
+                          assignedWarehouses={assignedWarehouses}
+                          allWarehouses={props.almacenes}
+                          almacenNameMap={almacenNameMap}
                           disabled={props.disabled}
-                          className="block w-full max-w-[180px] rounded-md border border-border bg-input px-2 py-1 text-[11px] font-mono text-foreground focus:outline-none focus:border-primary"
-                        >
-                          <option value="">Sin almacén</option>
-                          {props.almacenes.map((a) => (
-                            <option key={a.almacen_id} value={String(a.almacen_id)}>
-                              {a.codigo} — {a.nombre}
-                            </option>
-                          ))}
-                        </select>
+                          onChange={props.onUpdateWarehouse}
+                        />
                       )}
                     </td>
                     <td className="py-2.5 px-3 text-right">

@@ -5,6 +5,10 @@ import { Package, Wrench, Plus } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { SearchableSelect, SearchableSelectOption } from "@/components/ui/SearchableSelect";
 import { formatMoneyRD } from "@/components/quotes/quoteFormatters";
+import {
+  getAssignedProductWarehouses,
+  resolveDefaultProductWarehouseId,
+} from "@/components/quotes/quoteWarehouseHelpers";
 import { QuoteCatalogsResponseDto, TipoLineaCotizacion } from "@/lib/quotes/quoteTypes";
 import { QuoteDraftLineRow } from "@/hooks/quotes/useQuoteForm";
 
@@ -78,6 +82,27 @@ export function QuoteItemSelector({
     [tipoLinea, selectedItemId, servicios]
   );
 
+  const assignedWarehouses = useMemo(
+    () => getAssignedProductWarehouses(selectedProduct, almacenes),
+    [selectedProduct, almacenes]
+  );
+
+  const effectiveAlmacenId = useMemo(() => {
+    if (tipoLinea !== "PRODUCTO" || !selectedProduct) return "";
+    if (assignedWarehouses.length === 1) {
+      return String(assignedWarehouses[0].almacen_id);
+    }
+    if (assignedWarehouses.length > 1) {
+      const matchesAssigned = assignedWarehouses.some(
+        (a) => String(a.almacen_id) === selectedAlmacenId
+      );
+      return matchesAssigned
+        ? selectedAlmacenId
+        : resolveDefaultProductWarehouseId(assignedWarehouses);
+    }
+    return selectedAlmacenId;
+  }, [tipoLinea, selectedProduct, assignedWarehouses, selectedAlmacenId]);
+
   const isIntegerOnlyProduct =
     tipoLinea === "PRODUCTO" && Boolean(selectedProduct && !selectedProduct.permite_decimales);
 
@@ -117,7 +142,7 @@ export function QuoteItemSelector({
         tipo_linea: "PRODUCTO",
         producto_id: selectedProduct.producto_id,
         tipo_servicio_id: null,
-        almacen_id: selectedAlmacenId ? Number(selectedAlmacenId) : null,
+        almacen_id: effectiveAlmacenId ? Number(effectiveAlmacenId) : null,
         codigo: selectedProduct.codigo_producto,
         descripcion: selectedProduct.nombre,
         cantidad: trimmedCantidad,
@@ -145,6 +170,7 @@ export function QuoteItemSelector({
     }
 
     setSelectedItemId("");
+    setSelectedAlmacenId("");
     setCantidad("1");
   };
 
@@ -216,6 +242,15 @@ export function QuoteItemSelector({
             value={selectedItemId}
             onChange={(v) => {
               setSelectedItemId(v);
+              if (tipoLinea === "PRODUCTO") {
+                const nextProduct = v
+                  ? productos.find((p) => String(p.producto_id) === v) ?? null
+                  : null;
+                const nextAssigned = getAssignedProductWarehouses(nextProduct, almacenes);
+                setSelectedAlmacenId(resolveDefaultProductWarehouseId(nextAssigned));
+              } else {
+                setSelectedAlmacenId("");
+              }
               setLocalError(null);
             }}
             options={tipoLinea === "PRODUCTO" ? productOptions : serviceOptions}
@@ -235,22 +270,60 @@ export function QuoteItemSelector({
               htmlFor={warehouseSelectId}
               className="block text-[11px] font-mono font-semibold uppercase text-foreground-secondary mb-1"
             >
-              Almacén (Opc.)
+              {selectedProduct && assignedWarehouses.length === 0
+                ? "Almacén (Opc.)"
+                : "Almacén asignado"}
             </label>
-            <select
-              id={warehouseSelectId}
-              value={selectedAlmacenId}
-              onChange={(e) => setSelectedAlmacenId(e.target.value)}
-              disabled={disabled}
-              className="w-full h-10 rounded-lg border border-border bg-input px-2.5 text-xs font-mono text-foreground focus:outline-none focus:border-primary"
-            >
-              <option value="">Sin almacén específico</option>
-              {almacenes.map((a) => (
-                <option key={a.almacen_id} value={String(a.almacen_id)}>
-                  {a.codigo} — {a.nombre}
-                </option>
-              ))}
-            </select>
+            {!selectedProduct ? (
+              <input
+                id={warehouseSelectId}
+                type="text"
+                readOnly
+                value=""
+                placeholder="Selecciona un producto..."
+                disabled={disabled}
+                className="w-full h-10 rounded-lg border border-border bg-surface/60 px-2.5 text-xs font-mono text-foreground-muted placeholder:text-foreground-muted focus:outline-none cursor-default"
+              />
+            ) : assignedWarehouses.length === 1 ? (
+              <input
+                id={warehouseSelectId}
+                type="text"
+                readOnly
+                value={`${assignedWarehouses[0].label} (Disp: ${assignedWarehouses[0].cantidad_disponible})`}
+                title={assignedWarehouses[0].label}
+                disabled={disabled}
+                className="w-full h-10 rounded-lg border border-border bg-surface/70 px-2.5 text-xs font-mono text-foreground focus:outline-none cursor-default"
+              />
+            ) : assignedWarehouses.length > 1 ? (
+              <select
+                id={warehouseSelectId}
+                value={effectiveAlmacenId}
+                onChange={(e) => setSelectedAlmacenId(e.target.value)}
+                disabled={disabled}
+                className="w-full h-10 rounded-lg border border-border bg-input px-2.5 text-xs font-mono text-foreground focus:outline-none focus:border-primary"
+              >
+                {assignedWarehouses.map((a) => (
+                  <option key={a.almacen_id} value={String(a.almacen_id)}>
+                    {a.label} (Disp: {a.cantidad_disponible})
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <select
+                id={warehouseSelectId}
+                value={effectiveAlmacenId}
+                onChange={(e) => setSelectedAlmacenId(e.target.value)}
+                disabled={disabled}
+                className="w-full h-10 rounded-lg border border-border bg-input px-2.5 text-xs font-mono text-foreground focus:outline-none focus:border-primary"
+              >
+                <option value="">Sin almacén asignado</option>
+                {almacenes.map((a) => (
+                  <option key={a.almacen_id} value={String(a.almacen_id)}>
+                    {a.codigo} — {a.nombre}
+                  </option>
+                ))}
+              </select>
+            )}
           </div>
         )}
 
