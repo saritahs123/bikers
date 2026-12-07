@@ -2,6 +2,62 @@ import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { getWorkshopSession, getModulePermissions } from "@/lib/workshop-session";
 
+interface ParentOrderHistoryRow {
+  id: number;
+  orden_trabajo_id: number;
+  codigo_orden: string | null;
+  bicicleta_id: number;
+  bicicleta_componente_id: number | null;
+  nuevo_estado_componente_id: number | null;
+  es_mantenimiento_general: boolean | null;
+  salud_global_porcentaje: number | string | null;
+  kilometraje_ingreso: number | string | null;
+  fecha_servicio: string | Date | null;
+  titulo_servicio: string | null;
+  descripcion_trabajo: string | null;
+  observacion_interna: string | null;
+  costo_total: number | string | null;
+  estado_nombre: string | null;
+  tipo_servicio: string | null;
+  prioridad_nombre: string | null;
+  componente_marca: string | null;
+  componente_modelo: string | null;
+  categoria_nombre: string | null;
+  nuevo_estado_nombre: string | null;
+  nuevo_estado_codigo: string | null;
+  nuevo_estado_desgaste: number | string | null;
+  mecanicos_list: unknown[] | null;
+  minutos_total: number | string | null;
+}
+
+interface SubServiceHistoryRow {
+  orden_servicio_id: number;
+  orden_trabajo_id: number;
+  secuencia: number | null;
+  descripcion_servicio: string | null;
+  costo: number | string | null;
+  bicicleta_componente_id: number | null;
+  nuevo_estado_componente_id: number | null;
+  componente_marca: string | null;
+  componente_modelo: string | null;
+  categoria_nombre: string | null;
+  nuevo_estado_nombre: string | null;
+  nuevo_estado_codigo: string | null;
+  nuevo_estado_desgaste: number | string | null;
+}
+
+interface SubServiceHistoryItem {
+  id: number;
+  descripcion_servicio: string | null;
+  costo: number;
+  bicicleta_componente_id: number | null;
+  nuevo_estado_componente_id: number | null;
+  componente_nombre: string | null;
+  nuevo_estado_nombre: string | null;
+  nuevo_estado_codigo: string | null;
+  nuevo_estado_desgaste: number | null;
+}
+
 async function verifyBikeOwnership(bicicletaId: number, empresaId: number) {
   const rows = await query(`
     SELECT b.bicicleta_id
@@ -38,7 +94,7 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
     }
 
     // 1. Fetch work orders with real mechanic aggregation
-    const parentOrders = await query(`
+    const parentOrders = await query<ParentOrderHistoryRow>(`
       SELECT 
         ot.orden_trabajo_id AS id,
         ot.orden_trabajo_id,
@@ -91,11 +147,11 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
     `, [bicicletaId]);
 
     // 2. Fetch sub-services for all these work orders
-    const orderIds = (parentOrders || []).map((o: any) => o.orden_trabajo_id);
-    let subServicesMap: Record<number, any[]> = {};
+    const orderIds = (parentOrders || []).map((o) => o.orden_trabajo_id);
+    const subServicesMap: Record<number, SubServiceHistoryItem[]> = {};
 
     if (orderIds.length > 0) {
-      const subServicesRows = await query(`
+      const subServicesRows = await query<SubServiceHistoryRow>(`
         SELECT 
           os.orden_servicio_id,
           os.orden_trabajo_id,
@@ -141,10 +197,10 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
       }
     }
 
-    const formatMecanicos = (arr: any) => {
+    const formatMecanicos = (arr: unknown) => {
       let list: string[] = [];
       if (Array.isArray(arr)) {
-        list = arr.filter((n: any) => typeof n === 'string' && n.trim() !== '');
+        list = arr.filter((n): n is string => typeof n === 'string' && n.trim() !== '');
       }
       if (list.length === 0) {
         return { text: "Sin mecánico asignado", list: [] };
@@ -161,7 +217,7 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
     };
 
     // 3. Map final result
-    const mapped = (parentOrders || []).map((r: any) => {
+    const mapped = (parentOrders || []).map((r) => {
       let componente_nombre = null;
       if (r.categoria_nombre || r.componente_marca || r.componente_modelo) {
         componente_nombre = [r.categoria_nombre, [r.componente_marca, r.componente_modelo].filter(Boolean).join(" ")].filter(Boolean).join(" — ");
@@ -198,7 +254,7 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
 
     return NextResponse.json(mapped);
 
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error("Error in GET /api/crm/bicicletas/[id]/history:", error);
     return NextResponse.json({ success: false, error: "SERVER_ERROR", message: "Error al obtener el historial técnico de la bicicleta." }, { status: 500 });
   }
@@ -383,7 +439,7 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
 
     return NextResponse.json(createdOrder);
 
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error("Error in POST /api/crm/bicicletas/[id]/history:", error);
     return NextResponse.json({ success: false, error: "SERVER_ERROR", message: "Error al registrar la orden de trabajo." }, { status: 500 });
   }
@@ -418,6 +474,32 @@ export async function DELETE(req: Request, context: { params: Promise<{ id: stri
 
     const ordenId = parseInt(historyIdParam, 10);
 
+    // Protect quote-originated work orders from legacy deletion
+    const quoteColRes = await query<{ has_col: boolean }>(
+      `SELECT EXISTS (
+         SELECT 1 FROM information_schema.columns
+         WHERE table_schema = 'admin' AND table_name = 'ordenes_trabajo' AND column_name = 'origen_cotizacion_id'
+       ) AS has_col`
+    );
+    const hasOrigenCol = Boolean(quoteColRes[0]?.has_col);
+    const quoteGuardRes = await query<{ blocked: boolean }>(
+      `SELECT (
+         ${hasOrigenCol ? "EXISTS (SELECT 1 FROM admin.ordenes_trabajo WHERE orden_trabajo_id = $1 AND origen_cotizacion_id IS NOT NULL) OR" : ""}
+         EXISTS (SELECT 1 FROM admin.cotizacion_conversion WHERE orden_trabajo_id = $1)
+       ) AS blocked`,
+      [ordenId]
+    );
+    if (quoteGuardRes[0]?.blocked) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: "QUOTED_WORK_ORDER_IMMUTABLE",
+          message: "No se puede eliminar una orden de trabajo originada desde una cotización aprobada."
+        },
+        { status: 409 }
+      );
+    }
+
     // Delete sub-services first
     await query(`DELETE FROM admin.orden_servicios WHERE orden_trabajo_id = $1`, [ordenId]);
 
@@ -429,7 +511,7 @@ export async function DELETE(req: Request, context: { params: Promise<{ id: stri
 
     return NextResponse.json({ message: "Orden de trabajo eliminada correctamente." });
 
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error("Error in DELETE /api/crm/bicicletas/[id]/history:", error);
     return NextResponse.json({ success: false, error: "SERVER_ERROR", message: "Error al eliminar la orden de trabajo." }, { status: 500 });
   }

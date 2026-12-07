@@ -566,6 +566,16 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    if (errorCode === "OT_SIN_CONCEPTOS_FACTURABLES") {
+      return NextResponse.json(
+        {
+          error: "OT_SIN_CONCEPTOS_FACTURABLES",
+          message: errorObj.message
+        },
+        { status: 409 }
+      );
+    }
+
     if (errorCode === "CLIENTE_OT_INCONSISTENTE") {
       return NextResponse.json(
         {

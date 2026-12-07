@@ -1,0 +1,9 @@
+[PREVAL 055 OK] Tabla y columnas verificadas. idx_cotizaciones_empresa_fecha_creacion preexistente=f
+[VALIDATE 055 OK] Índice válido y activo: CREATE INDEX idx_cotizaciones_empresa_fecha_creacion ON admin.cotizaciones USING btree (empresa_id, fecha_creacion DESC NULLS LAST, cotizacion_id DESC)
+[TEST 055 OK] Plan utiliza idx_cotizaciones_empresa_fecha_creacion sin nodo Sort extra:
+Limit  (cost=0.12..8.14 rows=1 width=130)
+  ->  Index Scan using idx_cotizaciones_empresa_fecha_creacion on cotizaciones c  (cost=0.12..8.14 rows=1 width=130)
+        Index Cond: (empresa_id = 1)
+[PREVAL 056 OK] Prerrequisitos verificados para crear admin.cotizacion_idempotencia.
+[VALIDATE 056 OK] Tabla, restricciones UNIQUE/FK multiempresa e índices validados correctamente.
+[TEST 056 OK] Unicidad (23505), FK multiempresa (23503), CHECK SHA-256 (23514) y TTL verificados.

@@ -1,0 +1,238 @@
+PHASE 08 PERFORMANCE & EXPLAIN (ANALYZE, BUFFERS) REPORT
+Database: bikers_cotizaciones_reportes_rehearsal
+Volume: {"cotizaciones":615,"detalles":1017,"conversiones":125}
+Summary annual total_cotizaciones=614, convertidas=125, tasa=25.46%
+End-to-End Route Timings (ms): {"filtros_ms":97,"resumen_anual_ms":31,"detalle_p25_ms":63,"export_excel_all_ms":536,"export_pdf_all_ms":1482} (Excel=51736 bytes, PDF=3716048 bytes)
+
+Existing Indexes (admin.cotizaciones / detalle / conversion):
+  - cotizacion_conversion.cotizacion_conversion_pkey: CREATE UNIQUE INDEX cotizacion_conversion_pkey ON admin.cotizacion_conversion USING btree (cotizacion_conversion_id)
+  - cotizacion_conversion.idx_cotizacion_conversion_empresa: CREATE INDEX idx_cotizacion_conversion_empresa ON admin.cotizacion_conversion USING btree (empresa_id, fecha_conversion DESC)
+  - cotizacion_conversion.uq_cotizacion_conversion_cotizacion: CREATE UNIQUE INDEX uq_cotizacion_conversion_cotizacion ON admin.cotizacion_conversion USING btree (cotizacion_id)
+  - cotizacion_conversion.uq_cotizacion_conversion_empresa_idem: CREATE UNIQUE INDEX uq_cotizacion_conversion_empresa_idem ON admin.cotizacion_conversion USING btree (empresa_id, cotizacion_id, idempotency_key)
+  - cotizacion_conversion.uq_cotizacion_conversion_empresa_idempotency_key: CREATE UNIQUE INDEX uq_cotizacion_conversion_empresa_idempotency_key ON admin.cotizacion_conversion USING btree (empresa_id, idempotency_key) WHERE (idempotency_key IS NOT NULL)
+  - cotizacion_conversion.uq_cotizacion_conversion_factura: CREATE UNIQUE INDEX uq_cotizacion_conversion_factura ON admin.cotizacion_conversion USING btree (factura_id)
+  - cotizacion_conversion.uq_cotizacion_conversion_orden: CREATE UNIQUE INDEX uq_cotizacion_conversion_orden ON admin.cotizacion_conversion USING btree (orden_trabajo_id)
+  - cotizacion_detalle.cotizacion_detalle_pkey: CREATE UNIQUE INDEX cotizacion_detalle_pkey ON admin.cotizacion_detalle USING btree (cotizacion_detalle_id)
+  - cotizacion_detalle.idx_cotizacion_detalle_cotizacion_id: CREATE INDEX idx_cotizacion_detalle_cotizacion_id ON admin.cotizacion_detalle USING btree (cotizacion_id)
+  - cotizacion_detalle.idx_cotizacion_detalle_empresa_cotizacion: CREATE INDEX idx_cotizacion_detalle_empresa_cotizacion ON admin.cotizacion_detalle USING btree (empresa_id, cotizacion_id)
+  - cotizaciones.cotizaciones_pkey: CREATE UNIQUE INDEX cotizaciones_pkey ON admin.cotizaciones USING btree (cotizacion_id)
+  - cotizaciones.idx_cotizaciones_empresa_cliente: CREATE INDEX idx_cotizaciones_empresa_cliente ON admin.cotizaciones USING btree (empresa_id, cliente_id)
+  - cotizaciones.idx_cotizaciones_empresa_estado: CREATE INDEX idx_cotizaciones_empresa_estado ON admin.cotizaciones USING btree (empresa_id, estado_cotizacion_id)
+  - cotizaciones.idx_cotizaciones_empresa_fecha_emision: CREATE INDEX idx_cotizaciones_empresa_fecha_emision ON admin.cotizaciones USING btree (empresa_id, fecha_emision DESC)
+  - cotizaciones.idx_cotizaciones_empresa_fecha_vencimiento: CREATE INDEX idx_cotizaciones_empresa_fecha_vencimiento ON admin.cotizaciones USING btree (empresa_id, fecha_vencimiento)
+  - cotizaciones.uq_cotizaciones_empresa_codigo: CREATE UNIQUE INDEX uq_cotizaciones_empresa_codigo ON admin.cotizaciones USING btree (empresa_id, codigo_cotizacion)
+  - cotizaciones.uq_cotizaciones_empresa_id_cotizacion_id: CREATE UNIQUE INDEX uq_cotizaciones_empresa_id_cotizacion_id ON admin.cotizaciones USING btree (empresa_id, cotizacion_id)
+
+==================================================================
+Q1: Resumen - Población Base Tasa Conversión (empresa + fecha_creacion)
+Planning Time: 1.542 ms | Execution Time: 0.254 ms
+------------------------------------------------------------------
+Aggregate  (cost=44.42..44.43 rows=1 width=8) (actual time=0.217..0.218 rows=1.00 loops=1)
+  Buffers: shared hit=30
+  ->  Hash Join  (cost=38.67..43.82 rows=60 width=90) (actual time=0.170..0.205 rows=61.00 loops=1)
+        Hash Cond: (c.estado_cotizacion_id = ec.estado_cotizacion_id)
+        Buffers: shared hit=30
+        ->  Hash Right Join  (cost=37.51..42.40 rows=60 width=16) (actual time=0.137..0.162 rows=61.00 loops=1)
+              Hash Cond: (cc.cotizacion_id = c.cotizacion_id)
+              Buffers: shared hit=29
+              ->  Seq Scan on cotizacion_conversion cc  (cost=0.00..4.56 rows=125 width=12) (actual time=0.006..0.016 rows=125.00 loops=1)
+                    Filter: (empresa_id = 1)
+                    Buffers: shared hit=3
+              ->  Hash  (cost=36.76..36.76 rows=60 width=20) (actual time=0.125..0.125 rows=61.00 loops=1)
+                    Buckets: 1024  Batches: 1  Memory Usage: 12kB
+                    Buffers: shared hit=26
+                    ->  Seq Scan on cotizaciones c  (cost=0.00..36.76 rows=60 width=20) (actual time=0.013..0.118 rows=61.00 loops=1)
+                          Filter: ((fecha_creacion >= '2026-06-01 00:00:00-04'::timestamp with time zone) AND (fecha_creacion < '2026-07-01 00:00:00-04'::timestamp with time zone) AND (empresa_id = 1))
+                          Rows Removed by Filter: 554
+                          Buffers: shared hit=26
+        ->  Hash  (cost=1.07..1.07 rows=7 width=82) (actual time=0.031..0.031 rows=7.00 loops=1)
+              Buckets: 1024  Batches: 1  Memory Usage: 9kB
+              Buffers: shared hit=1
+              ->  Seq Scan on estado_cotizacion ec  (cost=0.00..1.07 rows=7 width=82) (actual time=0.026..0.028 rows=7.00 loops=1)
+                    Buffers: shared hit=1
+Planning:
+  Buffers: shared hit=62
+Planning Time: 1.542 ms
+Execution Time: 0.254 ms
+
+==================================================================
+Q2: Resumen - Agregados Filtrados + Filtro Tipo PRODUCTOS_Y_SERVICIOS (EXISTS)
+Planning Time: 1.247 ms | Execution Time: 1.387 ms
+------------------------------------------------------------------
+Aggregate  (cost=167.29..167.30 rows=1 width=22) (actual time=1.328..1.331 rows=1.00 loops=1)
+  Buffers: shared hit=99
+  ->  Hash Join  (cost=105.99..165.26 rows=406 width=5) (actual time=0.966..1.290 rows=202.00 loops=1)
+        Hash Cond: (c.estado_cotizacion_id = ec.estado_cotizacion_id)
+        Buffers: shared hit=99
+        ->  Hash Right Semi Join  (cost=104.83..162.39 rows=406 width=9) (actual time=0.931..1.211 rows=202.00 loops=1)
+              Hash Cond: (d.cotizacion_id = c.cotizacion_id)
+              Buffers: shared hit=98
+              ->  Seq Scan on cotizacion_detalle d  (cost=0.00..51.25 rows=609 width=8) (actual time=0.009..0.191 rows=610.00 loops=1)
+                    Filter: ((empresa_id = 1) AND ((tipo_linea)::text = 'PRODUCTO'::text))
+                    Rows Removed by Filter: 407
+                    Buffers: shared hit=36
+              ->  Hash  (cost=99.75..99.75 rows=406 width=17) (actual time=0.913..0.914 rows=406.00 loops=1)
+                    Buckets: 1024  Batches: 1  Memory Usage: 29kB
+                    Buffers: shared hit=62
+                    ->  Hash Right Semi Join  (cost=44.44..99.75 rows=406 width=17) (actual time=0.422..0.802 rows=406.00 loops=1)
+                          Hash Cond: (d_1.cotizacion_id = c.cotizacion_id)
+                          Buffers: shared hit=62
+                          ->  Seq Scan on cotizacion_detalle d_1  (cost=0.00..51.25 rows=407 width=8) (actual time=0.006..0.239 rows=406.00 loops=1)
+                                Filter: ((empresa_id = 1) AND ((tipo_linea)::text = 'SERVICIO'::text))
+                                Rows Removed by Filter: 611
+                                Buffers: shared hit=36
+                          ->  Hash  (cost=36.76..36.76 rows=614 width=17) (actual time=0.413..0.414 rows=614.00 loops=1)
+                                Buckets: 1024  Batches: 1  Memory Usage: 40kB
+                                Buffers: shared hit=26
+                                ->  Seq Scan on cotizaciones c  (cost=0.00..36.76 rows=614 width=17) (actual time=0.008..0.262 rows=614.00 loops=1)
+                                      Filter: ((fecha_creacion >= '2026-01-01 00:00:00-04'::timestamp with time zone) AND (fecha_creacion < '2027-01-01 00:00:00-04'::timestamp with time zone) AND (empresa_id = 1))
+                                      Rows Removed by Filter: 1
+                                      Buffers: shared hit=26
+        ->  Hash  (cost=1.07..1.07 rows=7 width=4) (actual time=0.032..0.032 rows=7.00 loops=1)
+              Buckets: 1024  Batches: 1  Memory Usage: 9kB
+              Buffers: shared hit=1
+              ->  Seq Scan on estado_cotizacion ec  (cost=0.00..1.07 rows=7 width=4) (actual time=0.025..0.026 rows=7.00 loops=1)
+                    Buffers: shared hit=1
+Planning:
+  Buffers: shared hit=66
+Planning Time: 1.247 ms
+Execution Time: 1.387 ms
+
+==================================================================
+Q3: Resumen - Evolución Comercial por Eventos (emisión y conversión, agrupación MONTH)
+Planning Time: 0.393 ms | Execution Time: 0.804 ms
+------------------------------------------------------------------
+Sort  (cost=70.61..70.64 rows=12 width=12) (actual time=0.737..0.740 rows=12.00 loops=1)
+  Sort Key: ((gs.gs)::date)
+  Sort Method: quicksort  Memory: 25kB
+  Buffers: shared hit=32
+  ->  Hash Right Join  (cost=58.36..70.39 rows=12 width=12) (actual time=0.709..0.726 rows=12.00 loops=1)
+        Hash Cond: (((date_trunc('month'::text, (((c.fecha_emision AT TIME ZONE 'America/Santo_Domingo'::text))::date)::timestamp without time zone))::date) = (gs.gs)::date)
+        Buffers: shared hit=29
+        ->  HashAggregate  (cost=45.44..52.87 rows=297 width=8) (actual time=0.571..0.576 rows=12.00 loops=1)
+              Group Key: (date_trunc('month'::text, (((c.fecha_emision AT TIME ZONE 'America/Santo_Domingo'::text))::date)::timestamp without time zone))::date
+              Batches: 1  Memory Usage: 48kB
+              Buffers: shared hit=26
+              ->  Seq Scan on cotizaciones c  (cost=0.00..42.96 rows=496 width=4) (actual time=0.006..0.480 rows=552.00 loops=1)
+                    Filter: ((fecha_emision IS NOT NULL) AND (fecha_emision >= '2026-01-01 00:00:00-04'::timestamp with time zone) AND (fecha_emision < '2027-01-01 00:00:00-04'::timestamp with time zone) AND (empresa_id = 1))
+                    Rows Removed by Filter: 63
+                    Buffers: shared hit=26
+        ->  Hash  (cost=12.77..12.77 rows=12 width=12) (actual time=0.132..0.133 rows=12.00 loops=1)
+              Buckets: 1024  Batches: 1  Memory Usage: 9kB
+              Buffers: shared hit=3
+              ->  Hash Right Join  (cost=7.65..12.77 rows=12 width=12) (actual time=0.121..0.131 rows=12.00 loops=1)
+                    Hash Cond: (((date_trunc('month'::text, (((cc.fecha_conversion AT TIME ZONE 'America/Santo_Domingo'::text))::date)::timestamp without time zone))::date) = (gs.gs)::date)
+                    Buffers: shared hit=3
+                    ->  HashAggregate  (cost=7.38..10.50 rows=125 width=8) (actual time=0.100..0.104 rows=12.00 loops=1)
+                          Group Key: (date_trunc('month'::text, (((cc.fecha_conversion AT TIME ZONE 'America/Santo_Domingo'::text))::date)::timestamp without time zone))::date
+                          Batches: 1  Memory Usage: 32kB
+                          Buffers: shared hit=3
+                          ->  Seq Scan on cotizacion_conversion cc  (cost=0.00..6.75 rows=125 width=4) (actual time=0.012..0.082 rows=125.00 loops=1)
+                                Filter: ((fecha_conversion >= '2026-01-01 00:00:00-04'::timestamp with time zone) AND (fecha_conversion < '2027-01-01 00:00:00-04'::timestamp with time zone) AND (empresa_id = 1))
+                                Buffers: shared hit=3
+                    ->  Hash  (cost=0.12..0.12 rows=12 width=8) (actual time=0.016..0.016 rows=12.00 loops=1)
+                          Buckets: 1024  Batches: 1  Memory Usage: 9kB
+                          ->  Function Scan on generate_series gs  (cost=0.00..0.12 rows=12 width=8) (actual time=0.009..0.010 rows=12.00 loops=1)
+Planning:
+  Buffers: shared hit=17
+Planning Time: 0.393 ms
+Execution Time: 0.804 ms
+
+==================================================================
+Q4: Detalle Paginado (LIMIT 25 OFFSET 0) con Joins y LATERAL Line-Type
+Planning Time: 3.459 ms | Execution Time: 4.340 ms
+------------------------------------------------------------------
+Limit  (cost=5286.57..5286.63 rows=25 width=167) (actual time=4.217..4.225 rows=25.00 loops=1)
+  Buffers: shared hit=2164 read=1
+  ->  Sort  (cost=5286.57..5288.10 rows=614 width=167) (actual time=4.216..4.222 rows=25.00 loops=1)
+        Sort Key: c.fecha_creacion DESC, c.cotizacion_id DESC
+        Sort Method: top-N heapsort  Memory: 31kB
+        Buffers: shared hit=2164 read=1
+        ->  Nested Loop Left Join  (cost=15.04..5269.24 rows=614 width=167) (actual time=0.997..3.794 rows=614.00 loops=1)
+              Buffers: shared hit=2164 read=1
+              ->  Nested Loop Left Join  (cost=6.73..157.69 rows=614 width=169) (actual time=0.980..2.422 rows=614.00 loops=1)
+                    Buffers: shared hit=316 read=1
+                    ->  Nested Loop Left Join  (cost=6.58..116.96 rows=614 width=160) (actual time=0.974..2.117 rows=614.00 loops=1)
+                          Buffers: shared hit=186 read=1
+                          ->  Nested Loop  (cost=6.42..78.15 rows=614 width=148) (actual time=0.967..1.766 rows=614.00 loops=1)
+                                Buffers: shared hit=66 read=1
+                                ->  Nested Loop  (cost=6.27..60.19 rows=614 width=138) (actual time=0.946..1.500 rows=614.00 loops=1)
+                                      Buffers: shared hit=42 read=1
+                                      ->  Hash Left Join  (cost=6.12..44.51 rows=614 width=64) (actual time=0.081..0.397 rows=614.00 loops=1)
+                                            Hash Cond: (c.cotizacion_id = cc.cotizacion_id)
+                                            Buffers: shared hit=29
+                                            ->  Seq Scan on cotizaciones c  (cost=0.00..36.76 rows=614 width=45) (actual time=0.026..0.219 rows=614.00 loops=1)
+                                                  Filter: ((fecha_creacion >= '2026-01-01 00:00:00-04'::timestamp with time zone) AND (fecha_creacion < '2027-01-01 00:00:00-04'::timestamp with time zone) AND (empresa_id = 1))
+                                                  Rows Removed by Filter: 1
+                                                  Buffers: shared hit=26
+                                            ->  Hash  (cost=4.56..4.56 rows=125 width=27) (actual time=0.050..0.050 rows=125.00 loops=1)
+                                                  Buckets: 1024  Batches: 1  Memory Usage: 15kB
+                                                  Buffers: shared hit=3
+                                                  ->  Seq Scan on cotizacion_conversion cc  (cost=0.00..4.56 rows=125 width=27) (actual time=0.008..0.025 rows=125.00 loops=1)
+                                                        Filter: (empresa_id = 1)
+                                                        Buffers: shared hit=3
+                                      ->  Memoize  (cost=0.14..0.18 rows=1 width=82) (actual time=0.002..0.002 rows=1.00 loops=614)
+                                            Cache Key: c.estado_cotizacion_id
+                                            Cache Mode: logical
+                                            Hits: 607  Misses: 7  Evictions: 0  Overflows: 0  Memory Usage: 1kB
+                                            Buffers: shared hit=13 read=1
+                                            ->  Index Scan using estado_cotizacion_pkey on estado_cotizacion ec  (cost=0.13..0.17 rows=1 width=82) (actual time=0.123..0.123 rows=1.00 loops=7)
+                                                  Index Cond: (estado_cotizacion_id = c.estado_cotizacion_id)
+                                                  Index Searches: 7
+                                                  Buffers: shared hit=13 read=1
+                                ->  Memoize  (cost=0.15..0.20 rows=1 width=18) (actual time=0.000..0.000 rows=1.00 loops=614)
+                                      Cache Key: c.cliente_id
+                                      Cache Mode: logical
+                                      Hits: 602  Misses: 12  Evictions: 0  Overflows: 0  Memory Usage: 2kB
+                                      Buffers: shared hit=24
+                                      ->  Index Scan using pk_clientes on clientes cl  (cost=0.14..0.19 rows=1 width=18) (actual time=0.002..0.002 rows=1.00 loops=12)
+                                            Index Cond: (cliente_id = c.cliente_id)
+                                            Index Searches: 12
+                                            Buffers: shared hit=24
+                          ->  Memoize  (cost=0.15..0.40 rows=1 width=20) (actual time=0.000..0.000 rows=0.10 loops=614)
+                                Cache Key: cc.factura_id
+                                Cache Mode: logical
+                                Hits: 553  Misses: 61  Evictions: 0  Overflows: 0  Memory Usage: 8kB
+                                Buffers: shared hit=120
+                                ->  Index Scan using facturas_id_pk on facturas f  (cost=0.14..0.39 rows=1 width=20) (actual time=0.001..0.001 rows=0.98 loops=61)
+                                      Index Cond: (factura_id = cc.factura_id)
+                                      Index Searches: 60
+                                      Buffers: shared hit=120
+                    ->  Memoize  (cost=0.15..0.40 rows=1 width=17) (actual time=0.000..0.000 rows=0.11 loops=614)
+                          Cache Key: cc.orden_trabajo_id
+                          Cache Mode: logical
+                          Hits: 548  Misses: 66  Evictions: 0  Overflows: 0  Memory Usage: 8kB
+                          Buffers: shared hit=130
+                          ->  Index Scan using orden_trabajo_id_pk on ordenes_trabajo ot  (cost=0.14..0.39 rows=1 width=17) (actual time=0.001..0.001 rows=0.98 loops=66)
+                                Index Cond: (orden_trabajo_id = cc.orden_trabajo_id)
+                                Index Searches: 65
+                                Buffers: shared hit=130
+              ->  Aggregate  (cost=8.30..8.31 rows=1 width=2) (actual time=0.002..0.002 rows=1.00 loops=614)
+                    Buffers: shared hit=1848
+                    ->  Index Scan using idx_cotizacion_detalle_empresa_cotizacion on cotizacion_detalle d  (cost=0.28..8.29 rows=1 width=9) (actual time=0.001..0.001 rows=1.65 loops=614)
+                          Index Cond: ((empresa_id = c.empresa_id) AND (cotizacion_id = c.cotizacion_id))
+                          Index Searches: 614
+                          Buffers: shared hit=1848
+Planning:
+  Buffers: shared hit=82
+Planning Time: 3.459 ms
+Execution Time: 4.340 ms
+
+==================================================================
+Hypothetical Index Check (created & rolled back inside transaction):
+[Q4b (ROLLBACK TEST con idx(empresa_id, fecha_creacion DESC) en rango 30 días)]
+Limit  (cost=1.24..24.95 rows=25 width=38) (actual time=0.122..0.126 rows=25.00 loops=1)
+  Buffers: shared hit=27 read=2
+  ->  Incremental Sort  (cost=1.24..58.15 rows=60 width=38) (actual time=0.121..0.123 rows=25.00 loops=1)
+        Sort Key: fecha_creacion DESC, cotizacion_id DESC
+        Presorted Key: fecha_creacion
+        Full-sort Groups: 1  Sort Method: quicksort  Average Memory: 26kB  Peak Memory: 26kB
+        Buffers: shared hit=27 read=2
+        ->  Index Scan using idx_tmp_cot_emp_fec_creacion on cotizaciones c  (cost=0.28..55.52 rows=60 width=38) (actual time=0.083..0.101 rows=27.00 loops=1)
+              Index Cond: ((empresa_id = 1) AND (fecha_creacion >= '2026-06-01 00:00:00-04'::timestamp with time zone) AND (fecha_creacion < '2026-07-01 00:00:00-04'::timestamp with time zone))
+              Index Searches: 1
+              Buffers: shared hit=27 read=2
+Planning:
+  Buffers: shared hit=17 read=1
+Planning Time: 0.307 ms
+Execution Time: 0.149 ms

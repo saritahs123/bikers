@@ -728,9 +728,10 @@ export async function resolveDefaultAuthorizedPath(usuarioId: number | string): 
           continue;
         }
 
-        // Descartar rutas de creación, edición, eliminación o auxiliares
+        // Descartar rutas de creación, edición, eliminación, detalle dinámico o auxiliares
         const lowerRuta = ruta.toLowerCase();
         if (
+          lowerRuta.includes("[") ||
           lowerRuta.includes("/new") ||
           lowerRuta.includes("/nuevo") ||
           lowerRuta.includes("/nueva") ||
