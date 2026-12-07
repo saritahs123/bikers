@@ -127,6 +127,9 @@ export interface FacturaRow {
   descuento_total?: number;
   impuesto: number;
   impuesto_total?: number;
+  porciento_impuesto?: number | null;
+  origen_cotizacion_id?: number | null;
+  importes_congelados?: boolean;
   total: number;
   total_factura?: number;
   monto_pagado: number;
@@ -148,6 +151,10 @@ export interface DetalleFacturaRow {
   tipo_servicio_id: number | null;
   orden_servicio_id: number | null;
   orden_producto_id: number | null;
+  cotizacion_detalle_id?: number | null;
+  origen_cotizacion?: boolean;
+  descuento_manual?: number;
+  descuento_nivel?: number;
   movimiento_inventario_id?: number | null;
   codigo: string | null;
   descripcion: string;
@@ -158,6 +165,54 @@ export interface DetalleFacturaRow {
   costo_unitario: number | null;
   usuario_creacion_id: number;
   fecha_creacion: Date | string;
+}
+
+export interface QuoteLineForInvoice {
+  cotizacion_detalle_id: number;
+  tipo_linea: "SERVICIO" | "PRODUCTO";
+  producto_id: number | null;
+  tipo_servicio_id: number | null;
+  almacen_id: number | null;
+  codigo: string | null;
+  descripcion: string;
+  cantidad: string | number;
+  precio_unitario: string | number;
+  descuento_manual_monto: string | number;
+  descuento_nivel_monto: string | number;
+  descuento_total_monto: string | number;
+  subtotal_neto: string | number;
+  costo_unitario_snapshot: string | number | null;
+}
+
+export interface QuoteHeaderForInvoice {
+  cotizacion_id: number;
+  empresa_id: number;
+  codigo_cotizacion: string;
+  cliente_id: number;
+  nivel_cliente_id: number | null;
+  nivel_cliente_nombre?: string | null;
+  porciento_descuento_servicio: string | number;
+  porciento_descuento_producto: string | number;
+  impuesto_porcentaje: string | number;
+  subtotal_bruto: string | number;
+  descuento_manual_monto: string | number;
+  descuento_nivel_monto: string | number;
+  descuento_total: string | number;
+  impuesto_total: string | number;
+  total: string | number;
+}
+
+export interface CrearFacturaDesdeCotizacionInput {
+  empresa_id: number;
+  usuario_id: number;
+  tipo_factura_id: number;
+  condicion_venta: CondicionVenta;
+  fecha_factura?: string | Date;
+  fecha_vencimiento?: string | Date | null;
+  observacion?: string | null;
+  pagos_iniciales?: PagoInicialInput[];
+  cotizacion_header: QuoteHeaderForInvoice;
+  cotizacion_lineas: QuoteLineForInvoice[];
 }
 
 export interface PagoRow {

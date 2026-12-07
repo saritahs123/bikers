@@ -39,6 +39,7 @@ import {
   MessageSquare
 } from "lucide-react";
 import WorkOrderServicesView from "./WorkOrderServicesView";
+import WorkOrderCommercialScopeSection from "./WorkOrderCommercialScopeSection";
 import WorkOrderHistoryView from "./WorkOrderHistoryView";
 import EditWorkOrderModal from "./EditWorkOrderModal";
 import WorkOrderStatusBadge from "./WorkOrderStatusBadge";
@@ -82,7 +83,10 @@ export default function WorkOrderDetailView({ ordenId, onBack }) {
     puede_asignar: false,
     puede_cerrar: false,
     puede_reabrir: false,
-    puede_mover: false
+    puede_mover: false,
+    puede_ajustar_comercial: false,
+    rbac_ajustar_comercial: false,
+    infra_ajustes_ready: false
   });
 
   const [baseVivo, setBaseVivo] = useState(0);
@@ -100,7 +104,7 @@ export default function WorkOrderDetailView({ ordenId, onBack }) {
 
   const incompleteServices = React.useMemo(() => {
     return (order?.servicios || [])
-      .filter((s) => s.activo !== false)
+      .filter((s) => s.activo !== false && !Boolean(s.excluida_alcance))
       .filter((service) => {
         const id = Number(service.estado_servicio_id || service.estado_id || 0);
         const code = String(
@@ -128,10 +132,19 @@ export default function WorkOrderDetailView({ ordenId, onBack }) {
   const hasIncompleteServices = incompleteServices.length > 0;
 
   const totalServiciosYRepuestos = React.useMemo(() => {
-    const servicesCount = (order?.servicios || []).filter((s) => s.activo !== false).length;
-    const productsCount = (order?.productos || []).filter((p) => p.activo !== false).length;
+    const servicesCount = (order?.servicios || []).filter((s) => s.activo !== false && !Boolean(s.excluida_alcance)).length;
+    const productsCount = (order?.productos || []).filter((p) => p.activo !== false && !Boolean(p.excluida_alcance)).length;
     return servicesCount + productsCount;
   }, [order?.servicios, order?.productos]);
+
+  const hasZeroBillableScope = Boolean(
+    order?.origen_cotizacion_id &&
+      order?.commercial_overview?.resumen_comparativo?.sin_conceptos_en_alcance
+  );
+  const hasZeroBillableNow = Boolean(
+    order?.origen_cotizacion_id &&
+      order?.commercial_overview?.resumen_comparativo?.sin_conceptos_facturables
+  );
 
   useEffect(() => {
     if (!hasActiveService) return;
@@ -286,7 +299,10 @@ export default function WorkOrderDetailView({ ordenId, onBack }) {
         puede_asignar: permAsignar,
         puede_cerrar: permCerrar,
         puede_reabrir: permReabrir,
-        puede_mover: permMover
+        puede_mover: permMover,
+        puede_ajustar_comercial: orderData.permisos?.puede_ajustar_comercial === true,
+        rbac_ajustar_comercial: orderData.permisos?.rbac_ajustar_comercial === true,
+        infra_ajustes_ready: orderData.permisos?.infra_ajustes_ready === true
       });
 
       setOrder(orderData);
@@ -682,6 +698,12 @@ export default function WorkOrderDetailView({ ordenId, onBack }) {
             "ORDEN NO ESTÁ EN REPARACIÓN",
             6500
           );
+        } else if (errorKey === "OT_SIN_CONCEPTOS_FACTURABLES") {
+          showInfoToast(
+            data.message || "La orden no posee conceptos ejecutados o consumidos facturables.",
+            "ORDEN SIN CONCEPTOS FACTURABLES",
+            8000
+          );
         } else if (errorKey === "INVALID_SERVICE_TRANSITION" || errorKey === "TRANSITION_NOT_ALLOWED") {
           showInfoToast(
             data.message || "La transición de estado solicitada no está permitida en este momento.",
@@ -869,6 +891,12 @@ export default function WorkOrderDetailView({ ordenId, onBack }) {
             data.message || "La orden debe estar en Reparación para modificar sus servicios o repuestos.",
             "ORDEN NO ESTÁ EN REPARACIÓN",
             6500
+          );
+        } else if (errorKey === "OT_SIN_CONCEPTOS_FACTURABLES") {
+          showInfoToast(
+            data.message || "La orden no posee conceptos ejecutados o consumidos facturables.",
+            "ORDEN SIN CONCEPTOS FACTURABLES",
+            8000
           );
         } else if (errorKey === "INVALID_SERVICE_TRANSITION" || errorKey === "TRANSITION_NOT_ALLOWED") {
           showInfoToast(
@@ -1058,10 +1086,12 @@ export default function WorkOrderDetailView({ ordenId, onBack }) {
     observacion_tecnica: s.observacion_tecnica || s.observaciones || s.motivo_sin_mano_obra || s.diagnostico_preliminar || "",
     mecanico_nombre: s.mecanico_nombre || "Sin asignar",
     estado_nombre: s.estado_servicio_nombre || "Pendiente",
-    cantidad: Number(s.cantidad || 1),
+    cantidad: Number(s.cantidad ?? 1),
     precio_unitario: Number(s.precio_unitario || s.precio_acordado || 0),
-    descuento: Number(s.valor_descuento || 0),
-    subtotal: Number(s.subtotal || s.precio_acordado || 0)
+    descuento: Number(s.descuento ?? s.valor_descuento ?? 0),
+    subtotal: Number(s.subtotal ?? s.precio_acordado ?? 0),
+    excluida_alcance: Boolean(s.excluida_alcance),
+    origen_cotizacion: Boolean(s.origen_cotizacion)
   }));
 
   const rawLabor = order.resumen_financiero?.mano_obra ||
@@ -1078,18 +1108,20 @@ export default function WorkOrderDetailView({ ordenId, onBack }) {
       subtotal: Number(m.subtotal || m.costo_total || (Number(m.horas_trabajadas || 1) * Number(m.costo_hora || 0)))
     }));
 
-  const productsList = order.resumen_financiero?.productos ||
+  const productsList = (order.resumen_financiero?.productos ||
     [
       ...(order.productos || order.repuestos || []),
       ...(order.servicios || []).flatMap((s) => s.productos || [])
-    ].filter((p, idx, self) => self.findIndex(x => (x.orden_producto_id || x.id) === (p.orden_producto_id || p.id)) === idx)
+    ].filter((p, idx, self) => self.findIndex(x => (x.orden_producto_id || x.id) === (p.orden_producto_id || p.id)) === idx))
     .map((p) => ({
       orden_producto_id: p.orden_producto_id || p.id,
       producto_nombre: p.producto_nombre || p.nombre || "Producto / Repuesto",
-      cantidad: Number(p.cantidad || 1),
+      cantidad: Number(p.cantidad ?? 1),
       precio_unitario: Number(p.precio_unitario || 0),
-      descuento: Number(p.valor_descuento || 0),
-      subtotal: Number(p.subtotal || 0)
+      descuento: Number(p.descuento ?? p.valor_descuento ?? 0),
+      subtotal: Number(p.subtotal ?? 0),
+      excluida_alcance: Boolean(p.excluida_alcance),
+      origen_cotizacion: Boolean(p.origen_cotizacion)
     }));
 
   const financialItems = [
@@ -1312,12 +1344,14 @@ export default function WorkOrderDetailView({ ordenId, onBack }) {
               </button>
               <button
                 onClick={() => handleTransitionState(7)}
-                disabled={loadingStateChange || hasIncompleteServices}
+                disabled={loadingStateChange || hasIncompleteServices || hasZeroBillableScope}
                 className="flex items-center gap-2 px-4 py-2 bg-sky-500 text-white hover:bg-sky-600 rounded-xl transition-all font-mono text-xs font-extrabold uppercase tracking-wider shadow-lg shadow-sky-500/20 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
                 title={
-                  hasIncompleteServices
-                    ? `No se puede marcar lista para entrega: hay ${incompleteServices.length} servicio(s) pendiente(s).`
-                    : "Marcar orden lista para entrega"
+                  hasZeroBillableScope
+                    ? "Orden sin conceptos ejecutados ni facturables tras ajustes comerciales"
+                    : hasIncompleteServices
+                      ? `No se puede marcar lista para entrega: hay ${incompleteServices.length} servicio(s) pendiente(s).`
+                      : "Marcar orden lista para entrega"
                 }
               >
                 {loadingStateChange ? (
@@ -1349,12 +1383,14 @@ export default function WorkOrderDetailView({ ordenId, onBack }) {
               {permissions.puede_cerrar === true && (
                 <button
                   onClick={() => handleTransitionState(8)}
-                  disabled={loadingStateChange || hasIncompleteServices}
+                  disabled={loadingStateChange || hasIncompleteServices || hasZeroBillableNow}
                   className="flex items-center gap-2 px-4 py-2 bg-emerald-500 text-white hover:bg-emerald-600 rounded-xl transition-all font-mono text-xs font-extrabold uppercase tracking-wider shadow-lg shadow-emerald-500/20 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
                   title={
-                    hasIncompleteServices
-                      ? `La orden tiene ${incompleteServices.length} servicio(s) pendiente(s). Reabre la reparación y complétalo antes de entregar.`
-                      : "Entregar orden al cliente"
+                    hasZeroBillableNow
+                      ? "Bloqueado: no existen conceptos ejecutados o consumidos facturables"
+                      : hasIncompleteServices
+                        ? `La orden tiene ${incompleteServices.length} servicio(s) pendiente(s). Reabre la reparación y complétalo antes de entregar.`
+                        : "Entregar orden al cliente"
                   }
                 >
                   {loadingStateChange ? (
@@ -1927,6 +1963,20 @@ export default function WorkOrderDetailView({ ordenId, onBack }) {
               )}
             </div>
 
+            {/* Quoted Order Comparative Commercial Scope & Supervised Adjustments */}
+            {Boolean(order?.origen_cotizacion_id) && (
+              <WorkOrderCommercialScopeSection
+                ordenId={ordenId}
+                order={order}
+                onAdjusted={refreshSilently}
+                onNotify={(type, msg) => {
+                  if (type === "error") showErrorToast(msg);
+                  else if (type === "info") showInfoToast(msg);
+                  else showSuccessToast(msg);
+                }}
+              />
+            )}
+
             {/* Row 3: Financial Summary Table */}
             <div className="bg-card border border-border rounded-xl overflow-hidden shadow-sm">
               <div className="p-5 border-b border-border flex items-center justify-between bg-surface-subtle">
@@ -1970,10 +2020,17 @@ export default function WorkOrderDetailView({ ordenId, onBack }) {
                         servicesList.map((s, idx) => {
                           const techNote = (s.observacion_tecnica || s.observaciones || "").trim();
                           return (
-                            <tr key={`s-${idx}`} className="bg-card hover:bg-hover transition-colors">
+                            <tr key={`s-${idx}`} className={`bg-card hover:bg-hover transition-colors ${s.excluida_alcance ? "opacity-60 bg-rose-500/5" : ""}`}>
                               <td className="py-2.5 px-5 pl-7">
-                                <div className="font-medium text-foreground">
-                                  {s.descripcion || s.tipo_servicio_nombre || "Servicio de Taller"}
+                                <div className="font-medium text-foreground flex items-center gap-2 flex-wrap">
+                                  <span className={s.excluida_alcance ? "line-through text-foreground-muted" : ""}>
+                                    {s.descripcion || s.tipo_servicio_nombre || "Servicio de Taller"}
+                                  </span>
+                                  {s.excluida_alcance && (
+                                    <span className="px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-500 border border-rose-500/30 text-[9px] font-bold uppercase">
+                                      Excluido
+                                    </span>
+                                  )}
                                 </div>
                                 {techNote ? (
                                   <div className="text-[11px] text-foreground-muted font-sans mt-0.5">
@@ -2007,9 +2064,18 @@ export default function WorkOrderDetailView({ ordenId, onBack }) {
                         </tr>
                       ) : (
                         productsList.map((p, idx) => (
-                          <tr key={`p-${idx}`} className="bg-card hover:bg-hover transition-colors">
+                          <tr key={`p-${idx}`} className={`bg-card hover:bg-hover transition-colors ${p.excluida_alcance ? "opacity-60 bg-rose-500/5" : ""}`}>
                             <td className="py-2.5 px-5 font-medium text-foreground pl-7">
-                              {p.producto_nombre || p.nombre || "Producto / Repuesto"}
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className={p.excluida_alcance ? "line-through text-foreground-muted" : ""}>
+                                  {p.producto_nombre || p.nombre || "Producto / Repuesto"}
+                                </span>
+                                {p.excluida_alcance && (
+                                  <span className="px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-500 border border-rose-500/30 text-[9px] font-bold uppercase">
+                                    Excluido
+                                  </span>
+                                )}
+                              </div>
                             </td>
                             <td className="py-2.5 px-5 text-right text-foreground-muted">{p.cantidad}</td>
                             <td className="py-2.5 px-5 text-right text-foreground-muted">

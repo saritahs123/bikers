@@ -13,6 +13,10 @@ import { deleteWorkOrderWithSnapshot } from "@/lib/workshop/workOrderDeletionSer
 import { generarCodigoMovimiento, INVENTORY_SYSTEM_CODES } from "@/lib/inventory/inventoryConstants";
 import { getOrCreateInvoiceForWorkOrder } from "@/lib/billing/billingService";
 import {
+  checkWorkOrderAdjustmentInfraReady,
+  getWorkOrderCommercialOverview,
+} from "@/lib/workshop/workOrderCommercialAdjustmentService";
+import {
   sendCompletionNotification,
   syncOrderPendingNotifications,
 } from "@/lib/notifications/workOrderNotificationService";
@@ -107,6 +111,10 @@ export async function GET(
       console.warn(`Error no bloqueante en sincronización on-demand de OT ${ordenId}:`, syncErr);
     }
 
+    const adjInfra = await checkWorkOrderAdjustmentInfraReady();
+    const hasQuoteCols054 = adjInfra.schema054Ready;
+    const hasAdjCols057 = adjInfra.schema057Ready;
+
     // Load full order details joining mecanico_id from admin.ordenes_trabajo
     const orderSql = `
       SELECT 
@@ -114,6 +122,15 @@ export async function GET(
         ot.codigo_orden,
         ot.recepcion_id,
         r.codigo_recepcion,
+        ${hasQuoteCols054 ? `
+        ot.origen_cotizacion_id,
+        ot.cotizacion_codigo,
+        ot.porciento_impuesto_cotizado,
+        ` : `
+        NULL::integer AS origen_cotizacion_id,
+        NULL::text AS cotizacion_codigo,
+        NULL::numeric AS porciento_impuesto_cotizado,
+        `}
         ot.estado_orden_id,
         eot.nombre AS estado_nombre,
         eot.codigo AS estado_codigo,
@@ -249,6 +266,27 @@ export async function GET(
         est_actual.nivel_desgaste AS componente_estado_actual_porcentaje,
         os.nuevo_estado_componente_id,
         est_nuevo.nombre AS nuevo_estado_componente_nombre
+        ${hasQuoteCols054 ? `,
+        os.cotizacion_detalle_id,
+        COALESCE(os.origen_cotizacion, false) AS origen_cotizacion,
+        os.cantidad_cotizada,
+        os.precio_unitario_cotizado,
+        COALESCE(os.descuento_manual_cotizado, 0) AS descuento_manual_cotizado,
+        COALESCE(os.descuento_nivel_cotizado, 0) AS descuento_nivel_cotizado` : `,
+        NULL::integer AS cotizacion_detalle_id,
+        false AS origen_cotizacion`}
+        ${hasAdjCols057 ? `,
+        COALESCE(os.excluida_alcance, false) AS excluida_alcance,
+        os.cantidad_ajustada,
+        os.descuento_manual_ajustado,
+        os.descuento_nivel_ajustado,
+        os.motivo_ajuste_cotizacion,
+        os.usuario_ajuste_id,
+        os.fecha_ajuste` : `,
+        false AS excluida_alcance,
+        NULL::numeric AS cantidad_ajustada,
+        NULL::text AS motivo_ajuste_cotizacion,
+        NULL::timestamptz AS fecha_ajuste`}
       FROM admin.orden_servicios os
       LEFT JOIN admin.tipo_servicio ts ON os.tipo_servicio_id = ts.tipo_servicio_id
       LEFT JOIN admin.estado_orden_servicio eos ON os.estado_orden_servicio_id = eos.estado_orden_servicio_id
@@ -321,6 +359,27 @@ export async function GET(
         op.valor_descuento,
         op.subtotal,
         op.observacion
+        ${hasQuoteCols054 ? `,
+        op.cotizacion_detalle_id,
+        COALESCE(op.origen_cotizacion, false) AS origen_cotizacion,
+        op.cantidad_cotizada,
+        op.precio_unitario_cotizado,
+        COALESCE(op.descuento_manual_cotizado, 0) AS descuento_manual_cotizado,
+        COALESCE(op.descuento_nivel_cotizado, 0) AS descuento_nivel_cotizado` : `,
+        NULL::integer AS cotizacion_detalle_id,
+        false AS origen_cotizacion`}
+        ${hasAdjCols057 ? `,
+        COALESCE(op.excluida_alcance, false) AS excluida_alcance,
+        op.cantidad_ajustada,
+        op.descuento_manual_ajustado,
+        op.descuento_nivel_ajustado,
+        op.motivo_ajuste_cotizacion,
+        op.usuario_ajuste_id,
+        op.fecha_ajuste` : `,
+        false AS excluida_alcance,
+        NULL::numeric AS cantidad_ajustada,
+        NULL::text AS motivo_ajuste_cotizacion,
+        NULL::timestamptz AS fecha_ajuste`}
       FROM admin.orden_productos op
       LEFT JOIN admin.productos p ON op.producto_id = p.producto_id
       LEFT JOIN admin.almacenes alm ON op.almacen_id = alm.almacen_id
@@ -426,10 +485,14 @@ export async function GET(
         servicio_id: s.servicio_id,
         descripcion: s.tipo_servicio_nombre || s.descripcion_servicio || "Servicio",
         observacion_tecnica: s.observacion_tecnica || s.motivo_sin_mano_obra || "",
-        cantidad: Number(s.cantidad || 1),
+        cantidad: Number(s.cantidad ?? 1),
         precio_unitario: Number(s.precio_unitario || s.precio_acordado || 0),
         descuento: Number(s.valor_descuento || 0),
-        subtotal: Number(s.subtotal || 0)
+        subtotal: Number(s.subtotal || 0),
+        origen_cotizacion: Boolean(s.origen_cotizacion),
+        excluida_alcance: Boolean(s.excluida_alcance),
+        cantidad_cotizada: s.cantidad_cotizada != null ? Number(s.cantidad_cotizada) : null,
+        cantidad_ajustada: s.cantidad_ajustada != null ? Number(s.cantidad_ajustada) : null,
       })),
       mano_obra: allManoObra.map((m: any) => ({
         mano_obra_id: m.mano_obra_id,
@@ -443,12 +506,16 @@ export async function GET(
         orden_producto_id: p.orden_producto_id,
         servicio_id: p.orden_servicio_id,
         producto_nombre: p.producto_nombre || p.nombre || "Producto",
-        cantidad: Number(p.cantidad || 1),
+        cantidad: Number(p.cantidad ?? 1),
         precio_unitario: Number(p.precio_unitario || 0),
         descuento: Number(p.valor_descuento || 0),
         subtotal: Number(p.subtotal || 0),
         utilizado: Boolean(p.utilizado),
-        estado_inventario: p.estado_inventario || (p.utilizado ? "Consumido" : "Reservado")
+        estado_inventario: p.estado_inventario || (p.utilizado ? "Consumido" : "Reservado"),
+        origen_cotizacion: Boolean(p.origen_cotizacion),
+        excluida_alcance: Boolean(p.excluida_alcance),
+        cantidad_cotizada: p.cantidad_cotizada != null ? Number(p.cantidad_cotizada) : null,
+        cantidad_ajustada: p.cantidad_ajustada != null ? Number(p.cantidad_ajustada) : null,
       }))
     };
 
@@ -468,7 +535,7 @@ export async function GET(
     const idCancelado = statusMap.get("CANCELADO") || 4;
 
     const applicableServices = (servRes || []).filter(
-      (s: any) => s.estado_servicio_id !== idCancelado
+      (s: any) => s.estado_servicio_id !== idCancelado && !Boolean(s.excluida_alcance)
     );
     const totalApplicable = applicableServices.length;
     const completedServices = applicableServices.filter(
@@ -493,10 +560,21 @@ export async function GET(
       return parts[0].substring(0, 2).toUpperCase();
     };
 
+    const commercialOverview = await getWorkOrderCommercialOverview(
+      null,
+      ordenId,
+      Number(orderEmpresaId),
+      session.usuario_id
+    );
+
     const resPayload = NextResponse.json({
       success: true,
       data: {
         ...order,
+        es_orden_cotizada: Boolean(order.origen_cotizacion_id),
+        origen_cotizacion_id: order.origen_cotizacion_id ?? null,
+        cotizacion_codigo: order.cotizacion_codigo ?? null,
+        commercial_overview: commercialOverview,
         total_tiempo_transcurrido: totalPersistido,
         total_tiempo_transcurrido_vivo: totalVivo,
         tiempo_total_calculado_en: new Date(calculadoEn).toISOString(),
@@ -556,14 +634,33 @@ export async function GET(
           codigo_producto: p.codigo_producto || p.codigo,
           nombre: p.producto_nombre || p.nombre || "Producto / Repuesto",
           producto_nombre: p.producto_nombre || p.nombre || "Producto / Repuesto",
-          cantidad: Number(p.cantidad || 1),
+          cantidad: Number(p.cantidad ?? 1),
           precio_unitario: Number(p.precio_unitario || 0),
+          porcentaje_descuento: Number(p.porcentaje_descuento || 0),
+          valor_descuento: Number(p.valor_descuento || 0),
           subtotal: Number(p.subtotal || 0),
-          observacion: p.observacion || null
+          observacion: p.observacion || null,
+          cotizacion_detalle_id: p.cotizacion_detalle_id != null ? Number(p.cotizacion_detalle_id) : null,
+          origen_cotizacion: Boolean(p.origen_cotizacion),
+          cantidad_cotizada: p.cantidad_cotizada != null ? Number(p.cantidad_cotizada) : null,
+          precio_unitario_cotizado: p.precio_unitario_cotizado != null ? Number(p.precio_unitario_cotizado) : null,
+          descuento_manual_cotizado: Number(p.descuento_manual_cotizado || 0),
+          descuento_nivel_cotizado: Number(p.descuento_nivel_cotizado || 0),
+          excluida_alcance: Boolean(p.excluida_alcance),
+          cantidad_ajustada: p.cantidad_ajustada != null ? Number(p.cantidad_ajustada) : null,
+          descuento_manual_ajustado: p.descuento_manual_ajustado != null ? Number(p.descuento_manual_ajustado) : null,
+          descuento_nivel_ajustado: p.descuento_nivel_ajustado != null ? Number(p.descuento_nivel_ajustado) : null,
+          motivo_ajuste_cotizacion: p.motivo_ajuste_cotizacion || null,
+          fecha_ajuste: p.fecha_ajuste || null
         })),
         historial: histRes || [],
         resumen_financiero,
-        permisos: perms,
+        permisos: {
+          ...perms,
+          puede_ajustar_comercial: commercialOverview.puede_ajustar_comercial,
+          rbac_ajustar_comercial: commercialOverview.rbac_ajustar_comercial,
+          infra_ajustes_ready: commercialOverview.infra_ready,
+        },
         puede_eliminar: perms.puede_eliminar
       }
     });
@@ -598,6 +695,13 @@ async function autoConsumirRepuestosPendientes(
   currentOrder: Record<string, unknown>,
   session: { usuario_id: number; empresa_id: number }
 ): Promise<number> {
+  const opExclCheck = await client.query(
+    `SELECT 1 FROM information_schema.columns
+     WHERE table_schema = 'admin' AND table_name = 'orden_productos' AND column_name = 'excluida_alcance'
+     LIMIT 1`
+  );
+  const hasExclCol = opExclCheck.rows.length > 0;
+
   const pendingProductsRes = await client.query(`
     SELECT
       op.orden_producto_id,
@@ -614,6 +718,7 @@ async function autoConsumirRepuestosPendientes(
     FROM admin.orden_productos op
     JOIN admin.productos p ON op.producto_id = p.producto_id
     WHERE op.orden_trabajo_id = $1 AND op.utilizado = false
+      ${hasExclCol ? "AND COALESCE(op.excluida_alcance, false) = false" : ""}
     ORDER BY op.producto_id ASC, op.almacen_id ASC, op.orden_producto_id ASC
     FOR UPDATE OF op
   `, [ordenId]);
@@ -1095,10 +1200,42 @@ export async function PUT(
         }
       }
 
+      // Bloquear cambio de cliente/recepción de otro cliente si la OT proviene de una cotización aprobada
+      const otOriginColCheck = await client.query(
+        `SELECT 1 FROM information_schema.columns
+         WHERE table_schema = 'admin' AND table_name = 'ordenes_trabajo' AND column_name = 'origen_cotizacion_id'
+         LIMIT 1`
+      );
+      if (otOriginColCheck.rows.length > 0) {
+        const otOrigRes = await client.query(
+          `SELECT origen_cotizacion_id FROM admin.ordenes_trabajo WHERE orden_trabajo_id = $1`,
+          [ordenId]
+        );
+        if (
+          otOrigRes.rows[0]?.origen_cotizacion_id != null &&
+          Number(validatedClienteId) !== Number(currentOrder.cliente_id)
+        ) {
+          await client.query("ROLLBACK");
+          return NextResponse.json({
+            success: false,
+            error: "QUOTED_ORDER_CLIENT_IMMUTABLE",
+            message: "No se puede cambiar el cliente o asociar una recepción de otro cliente en una orden de trabajo originada desde una cotización aprobada."
+          }, { status: 409 });
+        }
+      }
+
       // Handle Services Sync
       if (Array.isArray(body.servicios)) {
+        const osQuoteColCheck = await client.query(
+          `SELECT 1 FROM information_schema.columns
+           WHERE table_schema = 'admin' AND table_name = 'orden_servicios' AND column_name = 'origen_cotizacion'
+           LIMIT 1`
+        );
+        const hasOsOrigenCol = osQuoteColCheck.rows.length > 0;
+
         const existingServRes = await client.query(`
           SELECT orden_servicio_id, tipo_servicio_id, codigo_servicio, secuencia
+                 ${hasOsOrigenCol ? ", COALESCE(origen_cotizacion, false) AS origen_cotizacion" : ""}
           FROM admin.orden_servicios
           WHERE orden_trabajo_id = $1 AND (activo IS DISTINCT FROM false)
         `, [ordenId]);
@@ -1168,8 +1305,16 @@ export async function PUT(
         }
 
         // Soft delete removed services
-        for (const [existingId] of existingServMap.entries()) {
+        for (const [existingId, existingServ] of existingServMap.entries()) {
           if (!incomingServIds.has(existingId)) {
+            if (hasOsOrigenCol && existingServ?.origen_cotizacion === true) {
+              await client.query("ROLLBACK");
+              return NextResponse.json({
+                success: false,
+                error: "QUOTED_LINE_IMMUTABLE",
+                message: "No se puede eliminar un servicio proveniente de una cotización aprobada."
+              }, { status: 409 });
+            }
             await client.query(`
               UPDATE admin.orden_servicios
               SET activo = false, fecha_actualizacion = NOW(), usuario_actualizacion = $1
@@ -1436,22 +1581,48 @@ export async function PUT(
     }
 
     if (targetStateId === estadoListaEntregaId) {
-      // Check if order has at least one active item (services or products)
+      // Check if order has at least one active non-excluded billable item
+      const exclSchemaCheck = await client.query(`
+        SELECT table_name, column_name
+        FROM information_schema.columns
+        WHERE table_schema = 'admin'
+          AND (
+            (table_name IN ('orden_servicios', 'orden_productos') AND column_name = 'excluida_alcance')
+            OR (table_name = 'ordenes_trabajo' AND column_name = 'origen_cotizacion_id')
+          )
+      `);
+      const exclSchemaSet = new Set(exclSchemaCheck.rows.map((r: any) => `${r.table_name}.${r.column_name}`));
+      const hasSrvExclCol = exclSchemaSet.has("orden_servicios.excluida_alcance");
+      const hasProdExclCol = exclSchemaSet.has("orden_productos.excluida_alcance");
+      const hasOtOrigCol = exclSchemaSet.has("ordenes_trabajo.origen_cotizacion_id");
+
       const itemsCountRes = await client.query(`
         SELECT 
-          (SELECT COUNT(*)::int FROM admin.orden_servicios WHERE orden_trabajo_id = $1 AND (activo IS DISTINCT FROM false)) AS total_servicios,
-          (SELECT COUNT(*)::int FROM admin.orden_productos WHERE orden_trabajo_id = $1) AS total_productos
+          (SELECT COUNT(*)::int FROM admin.orden_servicios WHERE orden_trabajo_id = $1 AND (activo IS DISTINCT FROM false) ${hasSrvExclCol ? "AND COALESCE(excluida_alcance, false) = false" : ""}) AS total_servicios,
+          (SELECT COUNT(*)::int FROM admin.orden_productos WHERE orden_trabajo_id = $1 ${hasProdExclCol ? "AND COALESCE(excluida_alcance, false) = false" : ""}) AS total_productos,
+          ${hasSrvExclCol ? "(SELECT EXISTS (SELECT 1 FROM admin.orden_servicios WHERE orden_trabajo_id = $1 AND COALESCE(excluida_alcance, false) = true))" : "false"} AS has_srv_excl,
+          ${hasProdExclCol ? "(SELECT EXISTS (SELECT 1 FROM admin.orden_productos WHERE orden_trabajo_id = $1 AND COALESCE(excluida_alcance, false) = true))" : "false"} AS has_prod_excl,
+          ${hasOtOrigCol ? "(SELECT origen_cotizacion_id IS NOT NULL FROM admin.ordenes_trabajo WHERE orden_trabajo_id = $1)" : "false"} AS is_quoted_ot
       `, [ordenId]);
 
-      const totalItems = Number(itemsCountRes.rows[0]?.total_servicios || 0) + Number(itemsCountRes.rows[0]?.total_productos || 0);
+      const cntRow = itemsCountRes.rows[0] || {};
+      const totalItems = Number(cntRow.total_servicios || 0) + Number(cntRow.total_productos || 0);
+      const isZeroBillableAfterAdjustment = Boolean(cntRow.has_srv_excl || cntRow.has_prod_excl || cntRow.is_quoted_ot);
       if (totalItems === 0) {
         await client.query("ROLLBACK");
         return NextResponse.json(
-          {
-            success: false,
-            error: "ORDER_WITHOUT_ITEMS",
-            message: "La orden debe tener al menos un servicio o repuesto antes de marcarse como lista para entrega."
-          },
+          isZeroBillableAfterAdjustment
+            ? {
+                success: false,
+                error: "OT_SIN_CONCEPTOS_FACTURABLES",
+                title: "Orden sin conceptos facturables",
+                message: "Todos los conceptos cotizados fueron excluidos del alcance y no quedan servicios ni repuestos adicionales para facturar. Registre al menos un concepto adicional o gestione el cierre comercial."
+              }
+            : {
+                success: false,
+                error: "ORDER_WITHOUT_ITEMS",
+                message: "La orden debe tener al menos un servicio o repuesto antes de marcarse como lista para entrega."
+              },
           { status: 409 }
         );
       }
@@ -1576,11 +1747,12 @@ export async function PUT(
       } catch (invErr: any) {
         await client.query("ROLLBACK");
         console.error("Error al obtener/crear factura en entrega de orden:", invErr);
+        const invErrCode = invErr?.code === "OT_SIN_CONCEPTOS_FACTURABLES" ? "OT_SIN_CONCEPTOS_FACTURABLES" : "INVOICE_CREATION_FAILED";
         return NextResponse.json(
           {
             success: false,
-            error: "INVOICE_CREATION_FAILED",
-            title: "Error de facturación",
+            error: invErrCode,
+            title: invErrCode === "OT_SIN_CONCEPTOS_FACTURABLES" ? "Orden sin conceptos facturables" : "Error de facturación",
             message: invErr?.message || "No se pudo generar o validar la factura para la orden de trabajo."
           },
           { status: 409 }
@@ -2028,8 +2200,12 @@ export async function PUT(
     await client.query("ROLLBACK").catch(() => {});
     console.error("PUT /api/taller/ordenes/[id] exception:", err);
 
-    const status = err.status || 500;
-    const errorKey = err.code || "SERVER_ERROR";
+    const isDbQuoteImmutability =
+      err?.code === "P0001" &&
+      typeof err?.message === "string" &&
+      err.message.includes("INMUTABILIDAD 054");
+    const status = isDbQuoteImmutability ? 409 : (err.status || 500);
+    const errorKey = isDbQuoteImmutability ? "QUOTED_LINE_IMMUTABLE" : (err.code || "SERVER_ERROR");
     const message = err.message || "Error al procesar la actualización de la orden.";
 
     return NextResponse.json(

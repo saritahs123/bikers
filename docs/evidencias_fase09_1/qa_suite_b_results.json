@@ -1,0 +1,98 @@
+[
+  {
+    "id": "QA-FAC-01",
+    "module": "Cotizaciones - Facturación",
+    "functionality": "Contado (Efectivo/Tarjeta/Transferencia), Crédito, pago parcial, freeze post-aprobación y anulación DEV_VENTA",
+    "preconditions": "Cotizaciones aprobadas y catálogo con precios modificados post-aprobación",
+    "inputData": "Conversión contado (efectivo+devuelta, tarjeta, transf), conversión crédito + abono parcial + anulación factura",
+    "expectedResult": "Importes exactos congelados sin doble descuento/ITBIS ni alteración por cambio de precio/nivel posterior; anulación restaura stock y conserva CONVERTIDA",
+    "actualResult": "Contado freeze=424.80, devuelta=250.00; Crédito balance=180.54; Anul DEV_VENTA stock=49->49 & CONVERTIDA intact",
+    "status": "PASS",
+    "severity": "N/A",
+    "evidence": "billing + invoiceCancellation"
+  },
+  {
+    "id": "QA-FAC-02",
+    "module": "Cotizaciones - Facturación",
+    "functionality": "Bloqueo RD$0.00 en conversión, conversión válida de cotización solo servicios->Factura y bloqueo solo productos->OT",
+    "preconditions": "Cotizaciones aprobadas de RD$0.00, solo SERVICIO y solo PRODUCTO",
+    "inputData": "convertir-factura sobre RD$0.00 y solo SERVICIO; convertir-orden-trabajo sobre solo PRODUCTO",
+    "expectedResult": "422 INVALID_AMOUNT en RD$0.00; 201 factura en solo SERVICIO; 422 OT_SERVICES_REQUIRED en solo PRODUCTO->OT",
+    "actualResult": "RD$0.00=422, Solo-Servicio->Factura=201, Solo-Producto->OT=422 (OT_SERVICES_REQUIRED)",
+    "status": "PASS",
+    "severity": "N/A",
+    "evidence": "Conversion type & amount guards"
+  },
+  {
+    "id": "QA-OT-01",
+    "module": "Cotizaciones - Taller & Inventario",
+    "functionality": "Bicicleta obligatoria, conversión mixta->OT, reserva, consumo/reverso, cronómetro, mano obra, extras, inmutabilidad y facturación mixta sin doble impuesto/descuento/movimiento",
+    "preconditions": "Cotización mixta (producto+servicio) aprobada con bicicleta válida y existencias",
+    "inputData": "Conversión OT sin bici (422), bici ajena (422), válida -> lifecycle completo Taller -> facturación mixta",
+    "expectedResult": "422 bici faltante/ajena; reserva +=qty sin deducir stock; consumo=1 mov; 409 en alterar/borrar línea cotizada; facturación mixta exacta",
+    "actualResult": "OT=556 reserva+2, lifecycle completo, mixta FAC=FAC-1-202612-588 (sin doble deducción) & ENTREGADA",
+    "status": "PASS",
+    "severity": "N/A",
+    "evidence": "OT full workflow"
+  },
+  {
+    "id": "QA-INV-02",
+    "module": "Cotizaciones - Inventario (Errores)",
+    "functionality": "Stock insuficiente, producto inactivo y almacén inválido con rollback limpio",
+    "preconditions": "Cotización aprobada apuntando a producto inactivo / stock insuficiente / almacén inexistente",
+    "inputData": "convertir-factura con stock insuficiente, producto INACTIVO, almacén inválido",
+    "expectedResult": "422 sin deducir existencias ni cambiar cotización de APROBADA",
+    "actualResult": "Stock insuf=422, Almacén inv=422, Cotización sigue APROBADA",
+    "status": "PASS",
+    "severity": "N/A",
+    "evidence": "Inventory rollback check"
+  },
+  {
+    "id": "QA-CONC-01",
+    "module": "Cotizaciones - Concurrencia e Idempotencia",
+    "functionality": "Emisiones simultáneas, carreras (editar/emitir, aprobar/anular, fac/fac, ot/ot, fac/ot, conv/anul) e idempotencia conversión + ciclo de vida",
+    "preconditions": "Pool pg multiparalelo sobre QA DB",
+    "inputData": "Promise.all por cada par de carrera + replay Idempotency-Key mismo/distinto payload/distinta cotización",
+    "expectedResult": "Cero códigos duplicados, exactamente 1 ganador por carrera, Idempotency-Key persistido en conversión rechaza payload distinto con 409; limitación en memoria documentada en ciclo de vida",
+    "actualResult": "3 códigos únicos simultáneos; 7 carreras atómicas OK; Conv Idem replay=200/conflicto=409/cross=409; Ciclo vida Map memoria reuse=true (P2 registrado); email race=200/409",
+    "status": "PASS",
+    "severity": "N/A",
+    "evidence": "Promise.all multi-conexión"
+  },
+  {
+    "id": "QA-PDF-01",
+    "module": "Cotizaciones - PDF Individual",
+    "functionality": "Generación A4 en los 7 estados, multipágina (26 líneas), sin bicicleta e información extensa, validando ausencia de costo_unitario/nota_interna",
+    "preconditions": "Cotizaciones reales en los 7 estados más casos extensos",
+    "inputData": "generateQuotePdfBuffer / GET /api/cotizaciones/[id]/pdf",
+    "expectedResult": "Todos válidos %PDF-, múltiples páginas >1 en 26 líneas, marcas de agua/leyenda no fiscal, cero fuga de costos ni notas internas",
+    "actualResult": "7/7 estados + multipágina (2 págs) generados sin notas/costos internos",
+    "status": "PASS",
+    "severity": "N/A",
+    "evidence": "docs/evidencias_fase09_1/*.pdf"
+  },
+  {
+    "id": "QA-MAIL-01",
+    "module": "Cotizaciones - Correo Simulado",
+    "functionality": "Modo simulado exclusivo, prevención CRLF, escape XSS HTML, fallo simulado RESULTADO_INCIERTO y conciliación manual",
+    "preconditions": "DISABLE_EXTERNAL_SERVICES=true, ENABLE_EMAIL=false",
+    "inputData": "asunto con CRLF (\\r\\nBcc:), timeout mock -> RESULTADO_INCIERTO (504) -> reconcileUncertainEmailAttempt -> SIMULADA",
+    "expectedResult": "CRLF=422; timeout registra RESULTADO_INCIERTO 504; conciliación pasa a SIMULADA e inserta historial sin enviar correo real",
+    "actualResult": "CRLF=422, XSS HTML escaped, Timeout->504 RESULTADO_INCIERTO->reconciled SIMULADA, Send simulated=true",
+    "status": "PASS",
+    "severity": "N/A",
+    "evidence": "quoteEmailPipeline + DB attempt store"
+  },
+  {
+    "id": "QA-REP-01",
+    "module": "Cotizaciones - Reportes",
+    "functionality": "Cuadre exacto SQL independiente vs /resumen vs Excel vs PDF tras conversiones, OT facturada y anulaciones",
+    "preconditions": "Población QA diversa generada en Suite B en bikers_cotizaciones_qa_final_rehearsal",
+    "inputData": "GET /reportes/resumen y GET /reportes/exportar?formato=excel|pdf",
+    "expectedResult": "Totales idénticos, OT facturada contabilizada 1 vez como ORDEN_TRABAJO, Excel numérico y PDF A4 válido",
+    "actualResult": "Total=26, Conv=9 (FAC=7, OT=2); XLSX & PDF validados",
+    "status": "PASS",
+    "severity": "N/A",
+    "evidence": "SQL + ExcelJS + PDF A4"
+  }
+]

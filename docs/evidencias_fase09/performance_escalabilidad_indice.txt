@@ -1,0 +1,20 @@
+FASE 09 - BENCHMARK PROGRESIVO DE ESCALABILIDAD Y EVALUACION DE INDICE
+Base de datos de ensayo: bikers_cotizaciones_qa_final_rehearsal (cero cambios sobre bikers_dbtest ni migracion 055)
+Fecha: 2026-12-02T16:24:09.260Z
+
+- Volumen 1000 cotizaciones: Listado=4.19ms | FiltroCliente=3.54ms | FiltroEstado=3.47ms | FiltroFecha30d=4.1ms | FiltroCodigoILIKE=3.01ms | Detalle=2.46ms | RepResumen30d=14.72ms | RepResumen180d=5.67ms | RepDetalle30d=20.99ms | Export5d(34f): XLSX=39.02ms (13545B), PDF=111.28ms (1344473B), Cap10k=N/A | Concurrencia p50/p95/p99 List=[135.93/142.76/142.76] Rep=[176.57/186.57/186.57] Det=[191.43/192.53/192.53] ms | RSS=179.5MB
+- Volumen 10000 cotizaciones: Listado=14.19ms | FiltroCliente=13.77ms | FiltroEstado=4.84ms | FiltroFecha30d=7.22ms | FiltroCodigoILIKE=8.08ms | Detalle=43.64ms | RepResumen30d=10.92ms | RepResumen180d=20.47ms | RepDetalle30d=14.07ms | Export5d(324f): XLSX=100.69ms (30284B), PDF=435.57ms (2520387B), Cap10k=N/A | Concurrencia p50/p95/p99 List=[48.45/63.54/63.54] Rep=[54.01/60.94/60.94] Det=[82.38/92.75/92.75] ms | RSS=194.2MB
+- Volumen 50000 cotizaciones: Listado=187.3ms | FiltroCliente=194.24ms | FiltroEstado=38.36ms | FiltroFecha30d=76.75ms | FiltroCodigoILIKE=119.57ms | Detalle=5.66ms | RepResumen30d=94.86ms | RepResumen180d=259.64ms | RepDetalle30d=170.84ms | Export5d(1616f): XLSX=840.7ms (102828B), PDF=2315.71ms (7759032B), Cap10k=VALIDATION_ERROR | Concurrencia p50/p95/p99 List=[270.36/295.08/295.08] Rep=[214.24/246.26/246.26] Det=[280.72/293.18/293.18] ms | RSS=329.2MB
+- Volumen 100000 cotizaciones: Listado=401.74ms | FiltroCliente=399.68ms | FiltroEstado=74.68ms | FiltroFecha30d=128.01ms | FiltroCodigoILIKE=230.41ms | Detalle=2.79ms | RepResumen30d=167.18ms | RepResumen180d=278.99ms | RepDetalle30d=135.07ms | Export5d(3227f): XLSX=1588.46ms (190211B), PDF=5362.51ms (14285474B), Cap10k=VALIDATION_ERROR | Concurrencia p50/p95/p99 List=[639.98/946.34/946.34] Rep=[722.31/774.19/774.19] Det=[409.91/543.66/543.66] ms | RSS=465.9MB
+
+=== EVALUACION CONTROLADA DE INDICE idx_cotizaciones_empresa_fecha_creacion (TRANSACCION REVERTIDA / ROLLBACK) ===
+[Muestra 50k (50000 filas)] Index build=38.35ms | Index size=1589248 bytes (1.52 MB) | 200-row insert overhead: sin=13.33ms vs con=11.26ms
+  * Listado ORDER BY fecha_creacion DESC LIMIT 20: SIN=[12.268ms, node=Limit, idx=null, buf=1013/0] -> CON=[0.13ms, node=Limit, idx=Index Scan:idx_cotizaciones_empresa_fecha_creacion, buf=21/2]
+  * Filtro rango 5d (alta selectividad ~2.8%): SIN=[7.036ms, node=Aggregate, idx=null, buf=1013/0] -> CON=[1.068ms, node=Aggregate, idx=Bitmap Index Scan:idx_cotizaciones_empresa_fecha_creacion, buf=304/6]
+  * Filtro rango 30d (selectividad media ~17%): SIN=[7.6ms, node=Aggregate, idx=null, buf=1013/0] -> CON=[3.021ms, node=Aggregate, idx=Bitmap Index Scan:idx_cotizaciones_empresa_fecha_creacion, buf=451/22]
+  * Filtro rango 180d (baja selectividad ~100%): SIN=[11.689ms, node=Aggregate, idx=null, buf=1013/0] -> CON=[14.796ms, node=Aggregate, idx=null, buf=1016/0]
+[Muestra 100k (100000 filas)] Index build=131.83ms | Index size=3080192 bytes (2.94 MB) | 200-row insert overhead: sin=17.82ms vs con=14.85ms
+  * Listado ORDER BY fecha_creacion DESC LIMIT 20: SIN=[64.299ms, node=Limit, idx=null, buf=2085/0] -> CON=[0.16ms, node=Limit, idx=Index Scan:idx_cotizaciones_empresa_fecha_creacion, buf=21/3]
+  * Filtro rango 5d (alta selectividad ~2.8%): SIN=[17.778ms, node=Aggregate, idx=null, buf=2039/0] -> CON=[4.875ms, node=Aggregate, idx=Bitmap Index Scan:idx_cotizaciones_empresa_fecha_creacion, buf=611/12]
+  * Filtro rango 30d (selectividad media ~17%): SIN=[19.652ms, node=Aggregate, idx=null, buf=2039/0] -> CON=[7.052ms, node=Aggregate, idx=Bitmap Index Scan:idx_cotizaciones_empresa_fecha_creacion, buf=900/43]
+  * Filtro rango 180d (baja selectividad ~100%): SIN=[30.749ms, node=Aggregate, idx=null, buf=2039/0] -> CON=[32.206ms, node=Aggregate, idx=null, buf=2042/0]

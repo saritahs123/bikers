@@ -26,6 +26,7 @@ export default function SecurityConfirmDialog({
   cancelLabel = 'Cancelar',
   isLoading = false,
   loadingLabel = 'Cargando...',
+  confirmDisabled = false,
   details = null,
   extraContent = null,
 }) {
@@ -182,7 +183,7 @@ export default function SecurityConfirmDialog({
           </button>
           <button 
             type="button"
-            disabled={isLoading}
+            disabled={isLoading || confirmDisabled}
             onClick={onConfirm} 
             className={`flex-1 py-2.5 px-4 rounded-xl font-bold text-xs transition-colors shadow-lg flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer text-center ${getConfirmButtonStyle()}`}
           >

@@ -254,6 +254,16 @@ export async function GET(
 
     const orderData = orderRes[0];
 
+    const exclColsRes = await query<{ table_name: string }>(
+      `SELECT table_name FROM information_schema.columns
+       WHERE table_schema = 'admin'
+         AND table_name IN ('orden_servicios', 'orden_productos')
+         AND column_name = 'excluida_alcance'`
+    );
+    const exclTables = new Set((exclColsRes || []).map((r) => String(r.table_name)));
+    const hasSrvExcl = exclTables.has("orden_servicios");
+    const hasProdExcl = exclTables.has("orden_productos");
+
     // 3. Fetch billable services
     const servSql = `
       SELECT 
@@ -275,6 +285,7 @@ export async function GET(
       LEFT JOIN admin.tipo_servicio ts ON os.tipo_servicio_id = ts.tipo_servicio_id
       LEFT JOIN admin.estado_orden_servicio eos ON os.estado_orden_servicio_id = eos.estado_orden_servicio_id
       WHERE os.orden_trabajo_id = $1 AND (os.activo IS DISTINCT FROM false)
+        ${hasSrvExcl ? "AND COALESCE(os.excluida_alcance, false) = false" : ""}
       ORDER BY os.orden_servicio_id ASC
     `;
     const services = await query<Record<string, unknown>>(servSql, [ordenId]);
@@ -292,10 +303,12 @@ export async function GET(
         COALESCE(op.porcentaje_descuento, 0) AS porcentaje_descuento,
         COALESCE(op.valor_descuento, 0) AS descuento,
         COALESCE(NULLIF(op.subtotal, 0), ROUND((COALESCE(op.cantidad, 1) * COALESCE(op.precio_unitario, 0)) - COALESCE(op.valor_descuento, 0), 2)) AS subtotal,
+        COALESCE(op.utilizado, false) AS utilizado,
         op.observacion AS notas
       FROM admin.orden_productos op
       LEFT JOIN admin.productos p ON op.producto_id = p.producto_id
       WHERE op.orden_trabajo_id = $1
+        ${hasProdExcl ? "AND COALESCE(op.excluida_alcance, false) = false" : ""}
       ORDER BY op.orden_producto_id ASC
     `;
     const products = await query<Record<string, unknown>>(prodSql, [ordenId]);
@@ -307,6 +320,8 @@ export async function GET(
       JOIN admin.orden_servicios os ON os.orden_servicio_id = mo.orden_servicio_id
       WHERE os.orden_trabajo_id = $1
         AND (mo.activo IS DISTINCT FROM false)
+        AND (os.activo IS DISTINCT FROM false)
+        ${hasSrvExcl ? "AND COALESCE(os.excluida_alcance, false) = false" : ""}
         AND mo.fecha_finalizacion IS NULL
     `;
     const timerRes = await query<{ count: string | number }>(timerSql, [ordenId]);
@@ -324,6 +339,7 @@ export async function GET(
 
     let puede_facturarse = false;
     let motivo_no_facturable: string | null = null;
+    const billableParts = (products || []).filter((p: Record<string, unknown>) => Boolean(p.utilizado));
 
     if (isFacturado) {
       puede_facturarse = false;
@@ -331,6 +347,9 @@ export async function GET(
     } else if (estadoId !== 7 && estadoId !== 8) {
       puede_facturarse = false;
       motivo_no_facturable = "La orden debe estar lista para entrega o entregada antes de facturarla.";
+    } else if (services.length === 0 && billableParts.length === 0) {
+      puede_facturarse = false;
+      motivo_no_facturable = "La orden quedó sin conceptos ejecutados o consumidos facturables tras los ajustes realizados.";
     } else if (incompleteServices.length > 0) {
       puede_facturarse = false;
       motivo_no_facturable = "Debes completar todos los servicios antes de facturar la orden.";
@@ -570,7 +589,18 @@ export async function POST(
 
   } catch (error: unknown) {
     console.error("Error in POST /api/taller/facturacion/ordenes/[id]:", error);
+    const errCode = (error as { code?: string })?.code;
     const errMessage = error instanceof Error ? error.message : "Error al procesar la factura de la orden.";
+    if (errCode === "OT_SIN_CONCEPTOS_FACTURABLES" || errCode === "OT_ESTADO_INVALIDO" || errCode === "OT_YA_FACTURADA") {
+      return NextResponse.json(
+        {
+          success: false,
+          error: errCode,
+          message: errMessage
+        },
+        { status: 409 }
+      );
+    }
     return NextResponse.json(
       {
         success: false,

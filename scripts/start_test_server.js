@@ -3,14 +3,16 @@
  * Archivo: scripts/start_test_server.js
  * Proyecto: Ride Lab — Bikers' Fort Core
  *
- * Comando: npm run dev:test
+ * Comandos:
+ *   - npm run dev
+ *   - npm run dev:test
  *
- * Flujo:
- * 1. Carga explícitamente .env.test.local con máxima precedencia.
- * 2. Ejecuta validación estricta de seguridad contra la BD PostgreSQL 18 local (127.0.0.1:5432).
- * 3. Aborta de inmediato si detecta AWS RDS, PgBouncer productivo o cualquier host no local.
- * 4. Fija APP_ENV=test y bloquea el intento de sobreescritura por .env.local.
- * 5. Inicia el servidor Next.js dev con las variables de prueba inyectadas en process.env.
+ * Flujo de Aislamiento Preventivo:
+ * 1. Carga variables de entorno locales (.env.test.local o .env.local).
+ * 2. Ejecuta validación estricta de seguridad contra PostgreSQL 18 local (127.0.0.1:5432).
+ * 3. Bloquea de inmediato si detecta AWS RDS, PgBouncer (6432) o hosts no locales.
+ * 4. Fija APP_ENV=test y neutraliza servicios externos (SMS, Email SES, S3).
+ * 5. Inicia Next.js dev con las variables de prueba inyectadas en process.env.
  */
 
 const fs = require('fs');
@@ -18,11 +20,18 @@ const path = require('path');
 const { spawn } = require('child_process');
 const { validateLocalDatabase } = require('./validate_local_db');
 
-// Cargar explícitamente variables desde .env.test.local
+// Cargar variables de entorno locales de prueba
 function loadTestEnvironment() {
-  const envPath = path.resolve(process.cwd(), '.env.test.local');
-  if (!fs.existsSync(envPath)) {
-    console.error('\n[ERROR CRÍTICO] No se encontró el archivo .env.test.local.');
+  const envTestPath = path.resolve(process.cwd(), '.env.test.local');
+  const envLocalPath = path.resolve(process.cwd(), '.env.local');
+
+  let envPath = null;
+  if (fs.existsSync(envTestPath)) {
+    envPath = envTestPath;
+  } else if (fs.existsSync(envLocalPath)) {
+    envPath = envLocalPath;
+  } else {
+    console.error('\n[ERROR CRÍTICO] No se encontró ningún archivo de entorno local (.env.test.local o .env.local).');
     console.error('Copie .env.test.example a .env.test.local y configure la contraseña local.\n');
     process.exit(1);
   }
@@ -40,7 +49,6 @@ function loadTestEnvironment() {
       if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
         val = val.slice(1, -1);
       }
-      // Fijar en process.env para que tenga máxima prioridad
       process.env[key] = val;
     }
   }
@@ -71,13 +79,13 @@ function loadTestEnvironment() {
 
 async function main() {
   console.log('\n======================================================================');
-  console.log('--- INICIANDO SERVIDOR EN AMBIENTE LOCAL DE PRUEBAS (DEV:TEST) ---');
+  console.log('--- INICIANDO SERVIDOR LOCAL SEGURO (POSTGRESQL LOCAL 18) ---');
   console.log('======================================================================\n');
 
   loadTestEnvironment();
 
   // Pre-flight check: Validar PostgreSQL 18 local
-  console.log('[FASE 1] Ejecutando validación pre-flight de PostgreSQL 18 local...');
+  console.log('[FASE 1] Ejecutando validación preventiva de aislamiento local...');
   try {
     await validateLocalDatabase();
   } catch (err) {
@@ -85,12 +93,12 @@ async function main() {
     process.exit(1);
   }
 
-  console.log('[FASE 2] Iniciando Next.js en entorno local aislado...');
+  console.log('[FASE 2] Iniciando Next.js con entorno de pruebas aislado...');
   console.log('   - Host BD: 127.0.0.1:5432');
   console.log('   - Base de Datos: bikers_dbtest');
   console.log('   - APP_ENV: test');
-  console.log('   - SMS & Email: DESACTIVADOS (Simulados)');
-  console.log('   - AWS S3: AISLADO (Mock / Protegido)');
+  console.log('   - SMS & Email: DESACTIVADOS (Simulados en consola)');
+  console.log('   - AWS S3: AISLADO (Mock local)');
   console.log('======================================================================\n');
 
   const isWindows = process.platform === 'win32';

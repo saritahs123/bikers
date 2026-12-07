@@ -1,11 +1,25 @@
 import { PoolClient } from "pg";
 import { NextResponse } from "next/server";
 
-export interface StateValidationResult {
-  isValid: boolean;
-  response?: NextResponse;
-  order?: any;
+export interface OrderInRepairRecord {
+  orden_trabajo_id: number;
+  estado_orden_id: number;
+  bicicleta_id: number | null;
+  estado_codigo: string;
+  empresa_id: number;
 }
+
+export type StateValidationResult =
+  | {
+      isValid: true;
+      order: OrderInRepairRecord;
+      response?: undefined;
+    }
+  | {
+      isValid: false;
+      response: NextResponse;
+      order?: undefined;
+    };
 
 export async function validateOrderInRepair(
   client: PoolClient,
@@ -14,7 +28,7 @@ export async function validateOrderInRepair(
   accion: string
 ): Promise<StateValidationResult> {
   // Lock order and join state catalog & canonical client company ownership
-  const res = await client.query(`
+  const res = await client.query<OrderInRepairRecord>(`
     SELECT 
       ot.orden_trabajo_id,
       ot.estado_orden_id,
@@ -94,10 +108,23 @@ export const CLOSED_SERVICE_STATUS_CODES = [
 export function isServiceClosed(code: string | null | undefined): boolean {
   if (!code) return false;
   const trimmedUpper = String(code).trim().toUpperCase();
-  return CLOSED_SERVICE_STATUS_CODES.includes(trimmedUpper as any);
+  return (CLOSED_SERVICE_STATUS_CODES as readonly string[]).includes(trimmedUpper);
+}
+
+export interface IncompleteServiceRecord {
+  servicio_id: number;
+  codigo_servicio: string | null;
+  estado: string;
 }
 
 export async function queryIncompleteServicesAndTimers(client: PoolClient, ordenTrabajoId: number) {
+  const exclColRes = await client.query(
+    `SELECT 1 FROM information_schema.columns
+     WHERE table_schema = 'admin' AND table_name = 'orden_servicios' AND column_name = 'excluida_alcance'
+     LIMIT 1`
+  );
+  const exclFilter = exclColRes.rows.length > 0 ? "AND COALESCE(os.excluida_alcance, false) = false" : "";
+
   // Query incomplete services with FOR SHARE
   const incompleteRes = await client.query(`
     SELECT
@@ -109,6 +136,7 @@ export async function queryIncompleteServicesAndTimers(client: PoolClient, orden
       ON eos.estado_orden_servicio_id = os.estado_orden_servicio_id
     WHERE os.orden_trabajo_id = $1
       AND os.activo IS DISTINCT FROM false
+      ${exclFilter}
       AND (
         eos.codigo IS NULL
         OR UPPER(TRIM(eos.codigo)) NOT IN (
@@ -134,10 +162,11 @@ export async function queryIncompleteServicesAndTimers(client: PoolClient, orden
       AND mo.fecha_inicio IS NOT NULL
       AND mo.fecha_finalizacion IS NULL
       AND (mo.activo IS DISTINCT FROM false)
-      AND (os.activo IS DISTINCT FROM false);
+      AND (os.activo IS DISTINCT FROM false)
+      ${exclFilter};
   `, [ordenTrabajoId]);
 
-  const combinedIncomplete: any[] = [];
+  const combinedIncomplete: IncompleteServiceRecord[] = [];
   const serviceIdSet = new Set<number>();
 
   for (const s of incompleteRes.rows || []) {

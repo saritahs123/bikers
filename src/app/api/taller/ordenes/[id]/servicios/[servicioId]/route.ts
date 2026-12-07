@@ -278,8 +278,18 @@ export async function PUT(
     const bicicletaId = currentOrder.bicicleta_id;
 
     // Lock Service Row
+    const osQuoteColCheck = await client.query(
+      `SELECT column_name FROM information_schema.columns
+       WHERE table_schema = 'admin' AND table_name = 'orden_servicios' AND column_name IN ('origen_cotizacion', 'excluida_alcance')`
+    );
+    const osQuoteColSet = new Set(osQuoteColCheck.rows.map((r: any) => String(r.column_name)));
+    const hasOsOrigenCol = osQuoteColSet.has("origen_cotizacion");
+    const hasOsExclCol = osQuoteColSet.has("excluida_alcance");
+
     const servRes = await client.query(`
       SELECT orden_servicio_id, tipo_servicio_id, estado_orden_servicio_id, bicicleta_componente_id, nuevo_estado_componente_id, usuario_id, precio_unitario
+             ${hasOsOrigenCol ? ", COALESCE(origen_cotizacion, false) AS origen_cotizacion" : ""}
+             ${hasOsExclCol ? ", COALESCE(excluida_alcance, false) AS excluida_alcance" : ""}
       FROM admin.orden_servicios
       WHERE orden_servicio_id = $1 AND orden_trabajo_id = $2 AND (activo IS DISTINCT FROM false)
       FOR UPDATE OF orden_servicios
@@ -291,6 +301,26 @@ export async function PUT(
     }
 
     const currentServ = servRes.rows[0];
+    if (hasOsExclCol && currentServ.excluida_alcance === true) {
+      await client.query("ROLLBACK");
+      return NextResponse.json({
+        success: false,
+        error: "LINEA_EXCLUIDA_ALCANCE",
+        message: "Este servicio cotizado fue excluido del alcance comercial y no puede modificarse, iniciarse ni ejecutarse."
+      }, { status: 409 });
+    }
+    if (
+      hasOsOrigenCol &&
+      currentServ.origen_cotizacion === true &&
+      (precio_acordado !== undefined || cantidad !== undefined || porcentaje_descuento !== undefined)
+    ) {
+      await client.query("ROLLBACK");
+      return NextResponse.json({
+        success: false,
+        error: "QUOTED_LINE_IMMUTABLE",
+        message: "Las condiciones comerciales (precio, cantidad o descuento) de un servicio proveniente de una cotización aprobada no pueden modificarse. Puede agregar una línea adicional si necesita trabajo extra."
+      }, { status: 409 });
+    }
     const currentServStateId = currentServ.estado_orden_servicio_id;
 
     // Save nuevo_estado_componente_id if passed
@@ -943,8 +973,18 @@ export async function DELETE(
     const estadoOrdenId = currentOrder.estado_orden_id;
 
     // Lock Service Row
+    const osDelColCheck = await client.query(
+      `SELECT column_name FROM information_schema.columns
+       WHERE table_schema = 'admin' AND table_name = 'orden_servicios' AND column_name IN ('origen_cotizacion', 'excluida_alcance')`
+    );
+    const osDelColSet = new Set(osDelColCheck.rows.map((r: any) => String(r.column_name)));
+    const hasOsDelOrigenCol = osDelColSet.has("origen_cotizacion");
+    const hasOsDelExclCol = osDelColSet.has("excluida_alcance");
+
     const servRes = await client.query(`
       SELECT os.orden_servicio_id, os.estado_orden_servicio_id, os.tipo_servicio_id, ts.nombre AS tipo_servicio_nombre
+             ${hasOsDelOrigenCol ? ", COALESCE(os.origen_cotizacion, false) AS origen_cotizacion" : ""}
+             ${hasOsDelExclCol ? ", COALESCE(os.excluida_alcance, false) AS excluida_alcance" : ""}
       FROM admin.orden_servicios os
       LEFT JOIN admin.tipo_servicio ts ON os.tipo_servicio_id = ts.tipo_servicio_id
       WHERE os.orden_servicio_id = $1 AND os.orden_trabajo_id = $2 AND (os.activo IS DISTINCT FROM false)
@@ -957,6 +997,15 @@ export async function DELETE(
     }
 
     const serviceToDel = servRes.rows[0];
+
+    if ((hasOsDelOrigenCol && serviceToDel.origen_cotizacion === true) || (hasOsDelExclCol && serviceToDel.excluida_alcance === true)) {
+      await client.query("ROLLBACK");
+      return NextResponse.json({
+        success: false,
+        error: "QUOTED_LINE_IMMUTABLE",
+        message: "No se puede eliminar físicamente un servicio proveniente de una cotización aprobada."
+      }, { status: 409 });
+    }
 
     // Check if any attached product is already consumed
     const attachedProds = await client.query(`

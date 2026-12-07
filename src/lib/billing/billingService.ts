@@ -65,8 +65,17 @@ import {
   EstadoFactura,
   CondicionVenta,
   GetOrCreateInvoiceForWorkOrderInput,
-  LineaFacturaInput
+  LineaFacturaInput,
+  CrearFacturaDesdeCotizacionInput
 } from "./billingTypes";
+import { QuoteError } from "@/lib/quotes/quoteErrors";
+import {
+  MAX_NUMERIC_12_2_SCALED,
+  assertExactMonetaryMatch,
+  parseDecimalToScale2Exact,
+  roundBigIntHalfAwayFromZero,
+  scaled2ToSafeNumber
+} from "@/lib/quotes/quoteMonetary";
 import { registrarMovimientoInventario } from "@/lib/inventory/inventoryMovementService";
 import { INVENTORY_SYSTEM_CODES, generarCodigoMovimiento } from "@/lib/inventory/inventoryConstants";
 import {
@@ -171,6 +180,482 @@ export async function generarCodigoFactura(
   return `FAC-${empresaId}-${periodo}-${countRes.rows[0]?.next_seq || 1}`;
 }
 
+interface CalculatedInvoiceLine {
+  lineaBruto: number;
+  descManual: number;
+  descNivel: number;
+  descTotal: number;
+  subtotalNeto: number;
+  cotizacion_detalle_id?: number | null;
+  origen_cotizacion?: boolean;
+}
+
+interface PreparedInvoiceTotals {
+  subtotalGeneral: number;
+  descuentoGeneral: number;
+  descuentoNivelTotal: number;
+  descuentoServicioTotal: number;
+  descuentoProductoTotal: number;
+  impuestoGeneral: number;
+  totalFactura: number;
+  porcientoImpuesto: number | null;
+  nivelClienteId: number | null;
+  nivelClienteNombre: string | null;
+  porcientoDescuentoServicio: number;
+  porcientoDescuentoProducto: number;
+  porcientoDescuentoNivelLegacy: number | null;
+  origenCotizacionId?: number | null;
+  importesCongelados?: boolean;
+  exactTotalScale2?: bigint;
+}
+
+interface QuotedOtContext {
+  origen_cotizacion_id: number;
+  nivel_cliente_cotizado_id: number | null;
+  porciento_desc_servicio_cotizado: number;
+  porciento_desc_producto_cotizado: number;
+  porciento_impuesto_cotizado: number | null;
+}
+
+interface QuotedOtLineMeta {
+  cotizacion_detalle_id: number | null;
+  origen_cotizacion: boolean;
+  descuento_manual_cotizado: string | number;
+  descuento_nivel_cotizado: string | number;
+  precio_unitario_cotizado: string | number | null;
+  subtotal_db: string | number | null;
+}
+
+async function persistPreparedInvoice(params: {
+  client: PoolClient;
+  empresa_id: number;
+  usuario_id: number;
+  tipoFactura: { tipo_factura_id: number; codigo: string; nombre: string };
+  cliente_id: number | null;
+  orden_trabajo_id: number | null;
+  fecha_factura?: string | Date;
+  fecha_vencimiento?: string | Date | null;
+  observacion?: string | null;
+  condicion_venta?: CondicionVenta;
+  pagos_iniciales?: PagoInicialInput[];
+  lineas: LineaFacturaInput[];
+  calculatedLines: CalculatedInvoiceLine[];
+  totals: PreparedInvoiceTotals;
+}): Promise<FacturaCompletaResult> {
+  const {
+    client,
+    empresa_id,
+    usuario_id,
+    tipoFactura,
+    cliente_id,
+    orden_trabajo_id,
+    fecha_factura,
+    fecha_vencimiento,
+    observacion,
+    lineas,
+    calculatedLines,
+    totals
+  } = params;
+
+  const condicionVenta: CondicionVenta =
+    params.condicion_venta ||
+    (params.pagos_iniciales && params.pagos_iniciales.length > 0 ? "CONTADO" : "CREDITO");
+
+  const pagosValidados: PagoInicialInput[] = [];
+  let montoPagadoInicial = 0;
+
+  if (condicionVenta === "CREDITO") {
+    if (params.pagos_iniciales && params.pagos_iniciales.length > 0) {
+      throw new Error("Una factura a crédito no admite pagos iniciales en su emisión.");
+    }
+    montoPagadoInicial = 0;
+  } else {
+    if (!params.pagos_iniciales || params.pagos_iniciales.length === 0) {
+      throw new Error("Debe seleccionar un tipo de pago para ventas al contado.");
+    }
+
+    const rawP = params.pagos_iniciales[0];
+    if (!rawP.tipo_pago_id || rawP.tipo_pago_id <= 0) {
+      throw new Error("Debe seleccionar un tipo de pago válido para ventas al contado.");
+    }
+
+    const tpRes = await client.query<{ codigo: string; nombre: string }>(
+      `SELECT codigo, nombre FROM admin.tipo_pago WHERE tipo_pago_id = $1`,
+      [rawP.tipo_pago_id]
+    );
+    if (!tpRes.rows || tpRes.rows.length === 0) {
+      throw new Error(`El tipo de pago #${rawP.tipo_pago_id} no existe o no está activo.`);
+    }
+    const tipoPagoCodigo = String(tpRes.rows[0].codigo || "EFECTIVO").toUpperCase();
+    if (tipoPagoCodigo === "CREDITO") {
+      throw new Error("El tipo de pago CREDITO no es válido para una venta al contado.");
+    }
+
+    let montoRecibido = Number(
+      rawP.monto_recibido != null ? rawP.monto_recibido : rawP.monto || totals.totalFactura
+    );
+    if (isNaN(montoRecibido) || montoRecibido <= 0) {
+      montoRecibido = totals.totalFactura;
+    }
+
+    let montoDevuelta = 0;
+    if (tipoPagoCodigo === "EFECTIVO") {
+      if (totals.exactTotalScale2 !== undefined) {
+        const recScaled = parseDecimalToScale2Exact(
+          montoRecibido,
+          "monto_recibido",
+          MAX_NUMERIC_12_2_SCALED
+        );
+        if (recScaled < totals.exactTotalScale2) {
+          throw new Error(
+            `El monto recibido en efectivo (RD$ ${montoRecibido.toFixed(2)}) no puede ser menor al total de la factura (RD$ ${totals.totalFactura.toFixed(2)}).`
+          );
+        }
+        montoDevuelta = scaled2ToSafeNumber(recScaled - totals.exactTotalScale2, "monto_devuelta");
+      } else {
+        if (montoRecibido < totals.totalFactura) {
+          throw new Error(
+            `El monto recibido en efectivo (RD$ ${montoRecibido.toFixed(2)}) no puede ser menor al total de la factura (RD$ ${totals.totalFactura.toFixed(2)}).`
+          );
+        }
+        montoDevuelta = parseFloat((montoRecibido - totals.totalFactura).toFixed(2));
+      }
+    } else {
+      montoRecibido = totals.totalFactura;
+      montoDevuelta = 0;
+    }
+
+    pagosValidados.push({
+      tipo_pago_id: rawP.tipo_pago_id,
+      monto: totals.totalFactura,
+      monto_recibido: montoRecibido,
+      monto_devuelta: montoDevuelta,
+      referencia: rawP.referencia ? rawP.referencia.trim() : null,
+      observacion: rawP.observacion ? rawP.observacion.trim() : null,
+      fecha_pago: rawP.fecha_pago || new Date()
+    });
+
+    montoPagadoInicial = totals.totalFactura;
+  }
+
+  const balancePendiente =
+    totals.exactTotalScale2 !== undefined && condicionVenta === "CONTADO"
+      ? 0
+      : totals.exactTotalScale2 !== undefined && condicionVenta === "CREDITO"
+        ? totals.totalFactura
+        : Math.max(0, parseFloat((totals.totalFactura - montoPagadoInicial).toFixed(2)));
+  const estadoInicial: EstadoFactura = condicionVenta === "CONTADO" ? "PAGADA" : "PENDIENTE";
+
+  let fechaVencimientoObj: Date | null = null;
+  if (fecha_vencimiento) {
+    const fv = new Date(fecha_vencimiento);
+    if (isNaN(fv.getTime())) {
+      throw new Error("La fecha de vencimiento proporcionada no es válida.");
+    }
+    const ff = fecha_factura ? new Date(fecha_factura) : new Date();
+    const fvDateOnly = new Date(fv.getFullYear(), fv.getMonth(), fv.getDate());
+    const ffDateOnly = new Date(ff.getFullYear(), ff.getMonth(), ff.getDate());
+    if (fvDateOnly < ffDateOnly) {
+      throw new Error("La fecha de vencimiento no puede ser anterior a la fecha de emisión de la factura.");
+    }
+    fechaVencimientoObj = fv;
+  }
+
+  const codigoFactura = await generarCodigoFactura(client, empresa_id);
+  const maxFacRes = await client.query(
+    `SELECT COALESCE(MAX(factura_id), 0) + 1 AS next_id FROM admin.facturas`
+  );
+  const facturaId = Number(maxFacRes.rows[0]?.next_id) || 1;
+
+  const facCols = await getTableColumns(client, "facturas");
+  facCols.add("empresa_id");
+
+  const facData: Record<string, unknown> = {
+    factura_id: facturaId,
+    empresa_id,
+    codigo_factura: codigoFactura,
+    numero_factura: codigoFactura,
+    tipo_factura_id: tipoFactura.tipo_factura_id,
+    condicion_venta: condicionVenta,
+    cliente_id: cliente_id || null,
+    orden_trabajo_id: orden_trabajo_id || null,
+    origen_cotizacion_id: totals.origenCotizacionId ?? null,
+    importes_congelados: Boolean(totals.importesCongelados),
+    porciento_impuesto: totals.porcientoImpuesto ?? 0,
+    fecha_factura: fecha_factura || new Date(),
+    fecha_vencimiento: fechaVencimientoObj,
+    subtotal: totals.subtotalGeneral,
+    descuento: totals.descuentoGeneral,
+    descuento_total: totals.descuentoGeneral,
+    nivel_cliente_id: totals.nivelClienteId,
+    porciento_descuento_nivel: totals.porcientoDescuentoNivelLegacy,
+    descuento_nivel: totals.descuentoNivelTotal,
+    porciento_descuento_servicio: totals.nivelClienteId ? totals.porcientoDescuentoServicio : null,
+    porciento_descuento_producto: totals.nivelClienteId ? totals.porcientoDescuentoProducto : null,
+    descuento_servicio: totals.descuentoServicioTotal,
+    descuento_producto: totals.descuentoProductoTotal,
+    impuesto: totals.impuestoGeneral,
+    impuesto_total: totals.impuestoGeneral,
+    total: totals.totalFactura,
+    total_factura: totals.totalFactura,
+    monto_pagado: montoPagadoInicial,
+    balance_pendiente: balancePendiente,
+    estado: estadoInicial,
+    observacion: observacion ? observacion.trim() : null,
+    usuario_creacion_id: usuario_id,
+    usuario_registro: usuario_id,
+    fecha_creacion: new Date(),
+    fecha_registro: new Date()
+  };
+
+  const validFacEntries = Object.entries(facData).filter(([col]) => facCols.has(col));
+  const facColNames = validFacEntries.map(([col]) => col).join(", ");
+  const facPlaceholders = validFacEntries.map((_, idx) => `$${idx + 1}`).join(", ");
+  const facValues = validFacEntries.map(([, val]) => val);
+
+  const facRes = await client.query(
+    `INSERT INTO admin.facturas (${facColNames}) VALUES (${facPlaceholders}) RETURNING *`,
+    facValues
+  );
+
+  const facturaRow: FacturaRow = facRes.rows[0] || {};
+  if (!facturaRow.codigo_factura) {
+    facturaRow.codigo_factura = (facturaRow.numero_factura as string) || `FAC-${facturaId}`;
+  }
+  facturaRow.factura_id = facturaId;
+  facturaRow.condicion_venta = condicionVenta;
+  facturaRow.fecha_vencimiento = fechaVencimientoObj;
+  facturaRow.nivel_cliente_id = totals.nivelClienteId;
+  facturaRow.porciento_descuento_nivel = totals.porcientoDescuentoNivelLegacy;
+  facturaRow.descuento_nivel = totals.descuentoNivelTotal;
+  facturaRow.porciento_descuento_servicio = totals.nivelClienteId ? totals.porcientoDescuentoServicio : null;
+  facturaRow.porciento_descuento_producto = totals.nivelClienteId ? totals.porcientoDescuentoProducto : null;
+  facturaRow.descuento_servicio = totals.descuentoServicioTotal;
+  facturaRow.descuento_producto = totals.descuentoProductoTotal;
+  facturaRow.nivel_cliente_nombre = totals.nivelClienteNombre;
+  facturaRow.porciento_impuesto = totals.porcientoImpuesto ?? 0;
+  facturaRow.origen_cotizacion_id = totals.origenCotizacionId ?? null;
+  facturaRow.importes_congelados = Boolean(totals.importesCongelados);
+
+  const lineasProducto = lineas.filter((l) => l.tipo_linea === "PRODUCTO");
+  if (lineasProducto.length > 0) {
+    for (let idx = 0; idx < lineasProducto.length; idx++) {
+      const lp = lineasProducto[idx];
+      if (!lp.producto_id || !lp.almacen_id) {
+        throw new Error(`El producto en la línea #${idx + 1} (${lp.descripcion}) debe tener producto y almacén asignados.`);
+      }
+    }
+
+    const lineasOrdenadas = [...lineasProducto].sort((a, b) => {
+      if (a.producto_id! !== b.producto_id!) {
+        return a.producto_id! - b.producto_id!;
+      }
+      return (a.almacen_id || 0) - (b.almacen_id || 0);
+    });
+
+    let codigoMovimientoOp: string | null = null;
+    try {
+      codigoMovimientoOp = await generarCodigoMovimiento(
+        client,
+        empresa_id,
+        INVENTORY_SYSTEM_CODES.SALIDA_VENTA
+      );
+    } catch (errMov) {
+      console.warn("Could not generate movement code via function:", errMov);
+    }
+
+    for (const lp of lineasOrdenadas) {
+      const movRes = await registrarMovimientoInventario({
+        client,
+        empresaId: empresa_id,
+        usuarioId: usuario_id,
+        tipoMovimientoCodigo: "SAL_VENTA",
+        productoId: lp.producto_id!,
+        almacenId: lp.almacen_id!,
+        cantidad: Number(lp.cantidad),
+        referencia: codigoFactura,
+        codigoMovimiento: codigoMovimientoOp,
+        observacion: `Venta Factura ${codigoFactura} (${tipoFactura.codigo})`
+      });
+
+      lp.movimiento_inventario_id = movRes.movimientoId;
+      if (lp.costo_unitario == null) {
+        lp.costo_unitario = movRes.costoUnitario;
+      }
+    }
+  }
+
+  if (orden_trabajo_id) {
+    for (const linea of lineas) {
+      if (!linea.movimiento_inventario_id && linea.producto_id && linea.tipo_linea !== "SERVICIO") {
+        try {
+          const movOtRes = await client.query<{ movimiento_inventario_id: number; costo_unitario: number }>(
+            `SELECT mi.movimiento_inventario_id, mi.costo_unitario
+             FROM admin.movimientos_inventario mi
+             JOIN admin.tipo_movimiento_inventario tm ON mi.tipo_movimiento_id = tm.tipo_movimiento_id
+             WHERE mi.empresa_id = $1
+               AND mi.producto_id = $2
+               AND (
+                 ($3::int IS NOT NULL AND mi.orden_producto_id = $3::int)
+                 OR ($4::int IS NOT NULL AND mi.orden_trabajo_id = $4::int)
+               )
+               AND tm.naturaleza = 'SALIDA'
+               AND NOT EXISTS (
+                 SELECT 1 FROM admin.movimientos_inventario rev
+                 WHERE rev.movimiento_origen_id = mi.movimiento_inventario_id
+               )
+             ORDER BY
+               (CASE WHEN $3::int IS NOT NULL AND mi.orden_producto_id = $3::int THEN 0 ELSE 1 END),
+               mi.movimiento_inventario_id DESC
+             LIMIT 1;`,
+            [empresa_id, linea.producto_id, linea.orden_producto_id || null, orden_trabajo_id]
+          );
+          if (movOtRes.rows && movOtRes.rows.length > 0) {
+            linea.movimiento_inventario_id = movOtRes.rows[0].movimiento_inventario_id;
+            if (linea.costo_unitario == null && movOtRes.rows[0].costo_unitario != null) {
+              linea.costo_unitario = Number(movOtRes.rows[0].costo_unitario);
+            }
+          }
+        } catch (otMovErr) {
+          console.warn("Could not query existing OT inventory movement:", otMovErr);
+        }
+      }
+    }
+  }
+
+  const insertedDetalles: DetalleFacturaRow[] = [];
+  const detCols = await getTableColumns(client, "detalle_factura");
+
+  for (let idx = 0; idx < lineas.length; idx++) {
+    const linea = lineas[idx];
+    const calc = calculatedLines[idx];
+    const cant = Number(linea.cantidad);
+    const prec = Number(linea.precio_unitario);
+    const descTotalLinea = calc ? calc.descTotal : Number(linea.descuento || 0);
+    const sub = calc ? calc.subtotalNeto : Math.max(0, parseFloat(((cant * prec) - descTotalLinea).toFixed(2)));
+
+    // detalle_factura_id se genera atómicamente vía DEFAULT nextval('admin.detalle_factura_detalle_factura_id_seq') (Migración 010)
+    const detData: Record<string, unknown> = {
+      factura_id: facturaId,
+      almacen_id: linea.almacen_id || null,
+      tipo_linea: linea.tipo_linea,
+      tipo_detalle: linea.tipo_linea === "REPUESTO" ? "PRODUCTO" : linea.tipo_linea,
+      producto_id: linea.producto_id || null,
+      servicio_id: linea.orden_servicio_id || linea.tipo_servicio_id || null,
+      tipo_servicio_id: linea.tipo_servicio_id || null,
+      orden_servicio_id: linea.orden_servicio_id || null,
+      orden_producto_id: linea.orden_producto_id || null,
+      cotizacion_detalle_id: calc?.cotizacion_detalle_id ?? null,
+      origen_cotizacion: Boolean(calc?.origen_cotizacion),
+      descuento_manual: calc ? calc.descManual : 0,
+      descuento_nivel: calc ? calc.descNivel : 0,
+      movimiento_inventario_id: linea.movimiento_inventario_id || null,
+      codigo: linea.codigo ? linea.codigo.trim() : null,
+      descripcion: linea.descripcion.trim(),
+      cantidad: cant,
+      precio_unitario: prec,
+      descuento: descTotalLinea,
+      subtotal: sub,
+      costo_unitario: linea.costo_unitario != null ? Number(linea.costo_unitario) : null,
+      usuario_creacion_id: usuario_id,
+      usuario_registro: usuario_id,
+      fecha_creacion: new Date(),
+      fecha_registro: new Date()
+    };
+
+    const validDetEntries = Object.entries(detData).filter(([col]) => detCols.has(col));
+    const detColNames = validDetEntries.map(([col]) => col).join(", ");
+    const detPlaceholders = validDetEntries.map((_, idx2) => `$${idx2 + 1}`).join(", ");
+    const detValues = validDetEntries.map(([, val]) => val);
+
+    const detRes = await client.query(
+      `INSERT INTO admin.detalle_factura (${detColNames}) VALUES (${detPlaceholders}) RETURNING *`,
+      detValues
+    );
+    const insertedDetalleRow = detRes.rows[0];
+    const insertedDetalleId = Number(insertedDetalleRow?.detalle_factura_id);
+    insertedDetalles.push(insertedDetalleRow);
+
+    if (linea.movimiento_inventario_id && linea.tipo_linea !== "SERVICIO" && !linea.orden_servicio_id) {
+      try {
+        await registrarDetalleFacturaMovimiento(
+          client,
+          insertedDetalleId,
+          linea.movimiento_inventario_id,
+          cant,
+          usuario_id
+        );
+      } catch (traceErr) {
+        console.warn("Could not register detalle_factura_movimiento:", traceErr);
+      }
+    }
+  }
+
+  const insertedPagos: PagoRow[] = [];
+  if (pagosValidados.length > 0) {
+    const pagoCols = await getTableColumns(client, "pagos");
+    const maxPagoRes = await client.query(`SELECT COALESCE(MAX(pago_id), 0) AS max_id FROM admin.pagos`);
+    let nextPagoId = Number(maxPagoRes.rows[0]?.max_id) || 0;
+
+    for (const p of pagosValidados) {
+      nextPagoId += 1;
+      const pagoData: Record<string, unknown> = {
+        pago_id: nextPagoId,
+        factura_id: facturaId,
+        tipo_pago_id: p.tipo_pago_id,
+        monto: Number(p.monto),
+        monto_pago: Number(p.monto),
+        monto_recibido: p.monto_recibido != null ? Number(p.monto_recibido) : Number(p.monto),
+        monto_devuelta: p.monto_devuelta != null ? Number(p.monto_devuelta) : 0,
+        referencia: p.referencia ? p.referencia.trim() : null,
+        observacion: p.observacion ? p.observacion.trim() : null,
+        fecha_pago: p.fecha_pago || new Date(),
+        estado: "APLICADO",
+        usuario_id,
+        usuario_registro: usuario_id,
+        fecha_creacion: new Date(),
+        fecha_registro: new Date()
+      };
+
+      const validPagoEntries = Object.entries(pagoData).filter(([col]) => pagoCols.has(col));
+      const pagoColNames = validPagoEntries.map(([col]) => col).join(", ");
+      const pagoPlaceholders = validPagoEntries.map((_, idx2) => `$${idx2 + 1}`).join(", ");
+      const pagoValues = validPagoEntries.map(([, val]) => val);
+
+      const pagoRes = await client.query(
+        `INSERT INTO admin.pagos (${pagoColNames}) VALUES (${pagoPlaceholders}) RETURNING *, monto_pago AS monto`,
+        pagoValues
+      );
+      const rPago = pagoRes.rows[0] || {};
+      insertedPagos.push({
+        ...rPago,
+        monto: Number(rPago.monto_pago != null ? rPago.monto_pago : p.monto),
+        monto_pago: Number(rPago.monto_pago != null ? rPago.monto_pago : p.monto)
+      });
+    }
+  }
+
+  if (orden_trabajo_id) {
+    await client.query(
+      `UPDATE admin.ordenes_trabajo
+       SET facturado = true,
+           fecha_facturacion = NOW(),
+           usuario_facturacion_id = $2
+       WHERE orden_trabajo_id = $1`,
+      [orden_trabajo_id, usuario_id]
+    );
+  }
+
+  facturaRow.tipo_factura_codigo = tipoFactura.codigo;
+  facturaRow.tipo_factura_nombre = tipoFactura.nombre;
+
+  return {
+    factura: facturaRow,
+    detalles: insertedDetalles,
+    pagos: insertedPagos
+  };
+}
+
 /**
  * Crea una factura en una sola transacción atómica (BEGIN ... COMMIT / ROLLBACK).
  * Inserta cabecera, líneas de detalle con snapshot inmutable y pagos iniciales si se proveen.
@@ -225,11 +710,18 @@ export async function crearFactura(
 
     // 3. Regla OT Facturable (Sección 6, 14, 15, 17 y 18):
     // Impedir más de una factura activa por OT, validar estado LISTA_ENTREGA y pertenencia
+    let otQuotedContext: QuotedOtContext | null = null;
     if (input.orden_trabajo_id) {
+      const otCols = await getTableColumns(client, "ordenes_trabajo");
+      const hasOtQuoteCols =
+        otCols.has("origen_cotizacion_id") &&
+        otCols.has("porciento_impuesto_cotizado");
+
       const otRes = await client.query(`
         SELECT ot.orden_trabajo_id, ot.codigo_orden, ot.cliente_id, c.empresa_id,
                ot.estado_orden_id,
                eot.codigo AS estado_codigo, eot.nombre AS estado_nombre
+               ${hasOtQuoteCols ? `, ot.origen_cotizacion_id, ot.nivel_cliente_cotizado_id, ot.porciento_desc_servicio_cotizado, ot.porciento_desc_producto_cotizado, ot.porciento_impuesto_cotizado` : ""}
         FROM admin.ordenes_trabajo ot
         JOIN admin.clientes c ON ot.cliente_id = c.cliente_id
         LEFT JOIN admin.estado_orden_trabajo eot ON ot.estado_orden_id = eot.estado_orden_id
@@ -244,6 +736,16 @@ export async function crearFactura(
       const ot = otRes.rows[0];
       if (ot.empresa_id && Number(ot.empresa_id) !== Number(input.empresa_id)) {
         throw new Error("La Orden de Trabajo no pertenece a la empresa de la sesión.");
+      }
+
+      if (hasOtQuoteCols && ot.origen_cotizacion_id != null) {
+        otQuotedContext = {
+          origen_cotizacion_id: Number(ot.origen_cotizacion_id),
+          nivel_cliente_cotizado_id: ot.nivel_cliente_cotizado_id != null ? Number(ot.nivel_cliente_cotizado_id) : null,
+          porciento_desc_servicio_cotizado: Number(ot.porciento_desc_servicio_cotizado ?? 0),
+          porciento_desc_producto_cotizado: Number(ot.porciento_desc_producto_cotizado ?? 0),
+          porciento_impuesto_cotizado: ot.porciento_impuesto_cotizado != null ? Number(ot.porciento_impuesto_cotizado) : null
+        };
       }
 
       // Validar que la orden esté en estado LISTA_ENTREGA (Sección 2 y 14)
@@ -291,7 +793,34 @@ export async function crearFactura(
     }
 
     // 3.1. Proteger y reconstruir líneas SERVICIO y REPUESTO desde la OT oficial (Sección 13, 14, 15)
+    let quotedLineMetadata: Array<QuotedOtLineMeta | null> = [];
     if (input.orden_trabajo_id) {
+      const osCols = await getTableColumns(client, "orden_servicios");
+      const opCols = await getTableColumns(client, "orden_productos");
+      const hasSrvQuoteCols =
+        Boolean(otQuotedContext) &&
+        osCols.has("origen_cotizacion") &&
+        osCols.has("descuento_manual_cotizado") &&
+        osCols.has("descuento_nivel_cotizado") &&
+        osCols.has("precio_unitario_cotizado");
+      const hasSrvExclCol = osCols.has("excluida_alcance");
+      const hasSrvAdjCols =
+        hasSrvQuoteCols &&
+        osCols.has("descuento_manual_ajustado") &&
+        osCols.has("descuento_nivel_ajustado");
+
+      const hasProdQuoteCols =
+        Boolean(otQuotedContext) &&
+        opCols.has("origen_cotizacion") &&
+        opCols.has("descuento_manual_cotizado") &&
+        opCols.has("descuento_nivel_cotizado") &&
+        opCols.has("precio_unitario_cotizado");
+      const hasProdExclCol = opCols.has("excluida_alcance");
+      const hasProdAdjCols =
+        hasProdQuoteCols &&
+        opCols.has("descuento_manual_ajustado") &&
+        opCols.has("descuento_nivel_ajustado");
+
       const srvSql = `
         SELECT
           os.orden_servicio_id,
@@ -305,9 +834,11 @@ export async function crearFactura(
             NULLIF(os.subtotal, 0),
             ROUND((COALESCE(os.cantidad, 1) * COALESCE(os.precio_unitario, 0)) - COALESCE(os.valor_descuento, 0), 2)
           )::numeric AS subtotal
+          ${hasSrvQuoteCols ? `, os.cotizacion_detalle_id, COALESCE(os.origen_cotizacion, false) AS origen_cotizacion, ${hasSrvAdjCols ? "COALESCE(os.descuento_manual_ajustado, os.descuento_manual_cotizado, 0)" : "COALESCE(os.descuento_manual_cotizado, 0)"}::numeric AS descuento_manual_cotizado, ${hasSrvAdjCols ? "COALESCE(os.descuento_nivel_ajustado, os.descuento_nivel_cotizado, 0)" : "COALESCE(os.descuento_nivel_cotizado, 0)"}::numeric AS descuento_nivel_cotizado, os.precio_unitario_cotizado::numeric AS precio_unitario_cotizado` : ""}
         FROM admin.orden_servicios os
         LEFT JOIN admin.tipo_servicio ts ON os.tipo_servicio_id = ts.tipo_servicio_id
         WHERE os.orden_trabajo_id = $1 AND (os.activo IS DISTINCT FROM false)
+          ${hasSrvExclCol ? "AND COALESCE(os.excluida_alcance, false) = false" : ""}
         ORDER BY os.orden_servicio_id ASC;
       `;
       const srvRes = await client.query<{
@@ -319,6 +850,11 @@ export async function crearFactura(
         precio_unitario: string | number;
         descuento: string | number;
         subtotal: string | number;
+        cotizacion_detalle_id?: number | null;
+        origen_cotizacion?: boolean;
+        descuento_manual_cotizado?: string | number;
+        descuento_nivel_cotizado?: string | number;
+        precio_unitario_cotizado?: string | number | null;
       }>(srvSql, [input.orden_trabajo_id]);
 
       const partSql = `
@@ -336,10 +872,12 @@ export async function crearFactura(
             ROUND((COALESCE(op.cantidad, 1) * COALESCE(op.precio_unitario, 0)) - COALESCE(op.valor_descuento, 0), 2)
           )::numeric AS subtotal,
           COALESCE(ep.costo_promedio, p.costo_actual, 0)::numeric AS costo_unitario
+          ${hasProdQuoteCols ? `, op.cotizacion_detalle_id, COALESCE(op.origen_cotizacion, false) AS origen_cotizacion, ${hasProdAdjCols ? "COALESCE(op.descuento_manual_ajustado, op.descuento_manual_cotizado, 0)" : "COALESCE(op.descuento_manual_cotizado, 0)"}::numeric AS descuento_manual_cotizado, ${hasProdAdjCols ? "COALESCE(op.descuento_nivel_ajustado, op.descuento_nivel_cotizado, 0)" : "COALESCE(op.descuento_nivel_cotizado, 0)"}::numeric AS descuento_nivel_cotizado, op.precio_unitario_cotizado::numeric AS precio_unitario_cotizado` : ""}
         FROM admin.orden_productos op
         LEFT JOIN admin.productos p ON op.producto_id = p.producto_id
         LEFT JOIN admin.existencias_producto ep ON (ep.producto_id = op.producto_id AND ep.almacen_id = op.almacen_id)
         WHERE op.orden_trabajo_id = $1 AND op.utilizado = true
+          ${hasProdExclCol ? "AND COALESCE(op.excluida_alcance, false) = false" : ""}
         ORDER BY op.orden_producto_id ASC;
       `;
       const partRes = await client.query<{
@@ -353,6 +891,11 @@ export async function crearFactura(
         descuento: string | number;
         subtotal: string | number;
         costo_unitario: string | number | null;
+        cotizacion_detalle_id?: number | null;
+        origen_cotizacion?: boolean;
+        descuento_manual_cotizado?: string | number;
+        descuento_nivel_cotizado?: string | number;
+        precio_unitario_cotizado?: string | number | null;
       }>(partSql, [input.orden_trabajo_id]);
 
       // Extraer productos adicionales manuales ingresados por el usuario
@@ -370,7 +913,9 @@ export async function crearFactura(
           codigo: s.codigo,
           descripcion: s.descripcion,
           cantidad: Number(s.cantidad),
-          precio_unitario: Number(s.precio_unitario),
+          precio_unitario: hasSrvQuoteCols && s.origen_cotizacion && s.precio_unitario_cotizado != null
+            ? Number(s.precio_unitario_cotizado)
+            : Number(s.precio_unitario),
           descuento: Number(s.descuento || 0),
           costo_unitario: null
         })),
@@ -384,12 +929,64 @@ export async function crearFactura(
           codigo: r.codigo,
           descripcion: r.descripcion,
           cantidad: Number(r.cantidad),
-          precio_unitario: Number(r.precio_unitario),
+          precio_unitario: hasProdQuoteCols && r.origen_cotizacion && r.precio_unitario_cotizado != null
+            ? Number(r.precio_unitario_cotizado)
+            : Number(r.precio_unitario),
           descuento: Number(r.descuento || 0),
           costo_unitario: r.costo_unitario != null ? Number(r.costo_unitario) : null
         })),
         ...manualProducts
       ];
+
+      if (input.lineas.length === 0) {
+        let hasExcludedLinesInOt = false;
+        if (hasSrvExclCol || hasProdExclCol) {
+          const exclCheckRes = await client.query<{ found: number }>(`
+            SELECT 1 AS found
+            WHERE ${hasSrvExclCol ? "EXISTS (SELECT 1 FROM admin.orden_servicios WHERE orden_trabajo_id = $1 AND COALESCE(excluida_alcance, false) = true)" : "false"}
+               OR ${hasProdExclCol ? "EXISTS (SELECT 1 FROM admin.orden_productos WHERE orden_trabajo_id = $1 AND COALESCE(excluida_alcance, false) = true)" : "false"}
+            LIMIT 1
+          `, [input.orden_trabajo_id]);
+          hasExcludedLinesInOt = exclCheckRes.rows.length > 0;
+        }
+        if (otQuotedContext !== null || hasExcludedLinesInOt) {
+          const errEmpty: Error & { code?: string } = new Error(
+            `La orden de trabajo #${input.orden_trabajo_id} no posee conceptos ejecutados o consumidos facturables tras los ajustes comerciales aplicados.`
+          );
+          errEmpty.code = "OT_SIN_CONCEPTOS_FACTURABLES";
+          throw errEmpty;
+        }
+      }
+
+      if (hasSrvQuoteCols || hasProdQuoteCols) {
+        quotedLineMetadata = [
+          ...srvRes.rows.map((s) =>
+            hasSrvQuoteCols && s.origen_cotizacion
+              ? {
+                  cotizacion_detalle_id: s.cotizacion_detalle_id != null ? Number(s.cotizacion_detalle_id) : null,
+                  origen_cotizacion: true,
+                  descuento_manual_cotizado: s.descuento_manual_cotizado ?? 0,
+                  descuento_nivel_cotizado: s.descuento_nivel_cotizado ?? 0,
+                  precio_unitario_cotizado: s.precio_unitario_cotizado ?? s.precio_unitario,
+                  subtotal_db: s.subtotal
+                }
+              : null
+          ),
+          ...partRes.rows.map((r) =>
+            hasProdQuoteCols && r.origen_cotizacion
+              ? {
+                  cotizacion_detalle_id: r.cotizacion_detalle_id != null ? Number(r.cotizacion_detalle_id) : null,
+                  origen_cotizacion: true,
+                  descuento_manual_cotizado: r.descuento_manual_cotizado ?? 0,
+                  descuento_nivel_cotizado: r.descuento_nivel_cotizado ?? 0,
+                  precio_unitario_cotizado: r.precio_unitario_cotizado ?? r.precio_unitario,
+                  subtotal_db: r.subtotal
+                }
+              : null
+          ),
+          ...manualProducts.map(() => null)
+        ];
+      }
     }
 
     // 3.2. Consultar Nivel de Cliente y Porcentajes de Descuento Diferenciados (Zero-Trust Backend)
@@ -439,495 +1036,313 @@ export async function crearFactura(
     let descuentoManualTotal = 0;
     let descuentoServicioTotal = 0;
     let descuentoProductoTotal = 0;
-
-    interface CalculatedLineInfo {
-      lineaBruto: number;
-      descManual: number;
-      descNivel: number;
-      descTotal: number;
-      subtotalNeto: number;
-    }
-    const calculatedLines: CalculatedLineInfo[] = [];
-
-    for (let i = 0; i < input.lineas.length; i++) {
-      const linea = input.lineas[i];
-      if (!linea.descripcion || !linea.descripcion.trim()) {
-        throw new Error(`La línea #${i + 1} debe contener una descripción válida.`);
-      }
-
-      // Validación estricta de tipos de línea admitidos
-      if (!["SERVICIO", "PRODUCTO", "REPUESTO"].includes(linea.tipo_linea)) {
-        throw new Error(`Tipo de línea no reconocido o no admitido en la línea #${i + 1}: ${linea.tipo_linea}`);
-      }
-
-      const cant = Number(linea.cantidad);
-      const prec = Number(linea.precio_unitario);
-      const descManual = Number(linea.descuento || 0);
-
-      if (isNaN(cant) || cant <= 0) {
-        throw new Error(`La cantidad de la línea #${i + 1} (${linea.descripcion}) debe ser mayor a 0.`);
-      }
-      if (isNaN(prec) || prec < 0) {
-        throw new Error(`El precio unitario de la línea #${i + 1} (${linea.descripcion}) no puede ser negativo.`);
-      }
-      if (isNaN(descManual) || descManual < 0) {
-        throw new Error(`El descuento de la línea #${i + 1} (${linea.descripcion}) no puede ser negativo.`);
-      }
-
-      const lineaBruto = parseFloat((cant * prec).toFixed(2));
-      if (descManual > lineaBruto) {
-        throw new Error(`El descuento manual de la línea #${i + 1} (${linea.descripcion}) no puede superar su importe bruto.`);
-      }
-
-      // Precedencia: 1. Descuento manual de línea; 2. Descuento de nivel sobre la base restante
-      const lineaBase = Math.max(0, parseFloat((lineaBruto - descManual).toFixed(2)));
-
-      const pctAplicable = linea.tipo_linea === "SERVICIO"
-        ? porcientoDescuentoServicio
-        : porcientoDescuentoProducto;
-
-      let descNivelLinea = 0.00;
-      if (pctAplicable > 0 && lineaBase > 0) {
-        descNivelLinea = parseFloat((lineaBase * (pctAplicable / 100)).toFixed(2));
-        descNivelLinea = Math.min(lineaBase, descNivelLinea);
-      }
-
-      const descTotalLinea = parseFloat((descManual + descNivelLinea).toFixed(2));
-      const lineaSubtotalNeto = Math.max(0, parseFloat((lineaBruto - descTotalLinea).toFixed(2)));
-
-      subtotalGeneral += lineaBruto;
-      descuentoManualTotal += descManual;
-      if (linea.tipo_linea === "SERVICIO") {
-        descuentoServicioTotal += descNivelLinea;
-      } else {
-        descuentoProductoTotal += descNivelLinea;
-      }
-
-      calculatedLines.push({
-        lineaBruto,
-        descManual,
-        descNivel: descNivelLinea,
-        descTotal: descTotalLinea,
-        subtotalNeto: lineaSubtotalNeto
-      });
-    }
-
-    subtotalGeneral = parseFloat(subtotalGeneral.toFixed(2));
-    descuentoManualTotal = parseFloat(descuentoManualTotal.toFixed(2));
-    descuentoServicioTotal = parseFloat(descuentoServicioTotal.toFixed(2));
-    descuentoProductoTotal = parseFloat(descuentoProductoTotal.toFixed(2));
-    const descuentoNivelTotal = parseFloat((descuentoServicioTotal + descuentoProductoTotal).toFixed(2));
-    const descuentoGeneral = parseFloat((descuentoManualTotal + descuentoNivelTotal).toFixed(2));
-    const subtotalNeto = Math.max(0, parseFloat((subtotalGeneral - descuentoGeneral).toFixed(2)));
-
-    // Cálculo de Impuesto
+    let descuentoNivelTotal = 0;
+    let descuentoGeneral = 0;
     let impuestoGeneral = 0.00;
-    if (input.porciento_impuesto !== undefined && input.porciento_impuesto !== null && Number(input.porciento_impuesto) > 0) {
-      const pctImp = Math.max(0, Number(input.porciento_impuesto));
-      impuestoGeneral = parseFloat((subtotalNeto * (pctImp / 100)).toFixed(2));
-    } else if (input.impuesto !== undefined && input.impuesto !== null && Number(input.impuesto) > 0) {
-      impuestoGeneral = parseFloat(Number(input.impuesto).toFixed(2));
-    }
+    let totalFactura = 0.00;
+    let porcientoImpuestoAplicado: number | null =
+      input.porciento_impuesto !== undefined && input.porciento_impuesto !== null
+        ? Math.max(0, Number(input.porciento_impuesto))
+        : null;
+    let importesCongelados = false;
+    let exactTotalScale2: bigint | undefined;
 
-    const totalFactura = parseFloat((subtotalNeto + impuestoGeneral).toFixed(2));
+    const calculatedLines: CalculatedInvoiceLine[] = [];
+    const hasQuotedOtLines =
+      Boolean(otQuotedContext) && quotedLineMetadata.some((m) => Boolean(m?.origen_cotizacion));
+
+    if (otQuotedContext) {
+      let subtotalGeneralScaled = BigInt(0);
+      let descuentoManualTotalScaled = BigInt(0);
+      let descuentoServicioTotalScaled = BigInt(0);
+      let descuentoProductoTotalScaled = BigInt(0);
+      let hasNonQuotedLines = false;
+
+      for (let i = 0; i < input.lineas.length; i++) {
+        const linea = input.lineas[i];
+        if (!linea.descripcion || !linea.descripcion.trim()) {
+          throw new Error(`La línea #${i + 1} debe contener una descripción válida.`);
+        }
+        if (!["SERVICIO", "PRODUCTO", "REPUESTO"].includes(linea.tipo_linea)) {
+          throw new Error(`Tipo de línea no reconocido o no admitido en la línea #${i + 1}: ${linea.tipo_linea}`);
+        }
+
+        const cant = Number(linea.cantidad);
+        const prec = Number(linea.precio_unitario);
+        const descManual = Number(linea.descuento || 0);
+
+        if (isNaN(cant) || cant <= 0) {
+          throw new Error(`La cantidad de la línea #${i + 1} (${linea.descripcion}) debe ser mayor a 0.`);
+        }
+        if (isNaN(prec) || prec < 0) {
+          throw new Error(`El precio unitario de la línea #${i + 1} (${linea.descripcion}) no puede ser negativo.`);
+        }
+        if (isNaN(descManual) || descManual < 0) {
+          throw new Error(`El descuento de la línea #${i + 1} (${linea.descripcion}) no puede ser negativo.`);
+        }
+
+        const qMeta = quotedLineMetadata[i] || null;
+        if (qMeta && qMeta.origen_cotizacion) {
+          const cantScaled = parseDecimalToScale2Exact(cant, `lineas[${i}].cantidad`, MAX_NUMERIC_12_2_SCALED);
+          const precScaled = parseDecimalToScale2Exact(
+            qMeta.precio_unitario_cotizado ?? prec,
+            `lineas[${i}].precio_unitario`,
+            MAX_NUMERIC_12_2_SCALED
+          );
+          const lineaBrutoScaled = roundBigIntHalfAwayFromZero(cantScaled * precScaled, BigInt(100));
+          const descManualScaled = parseDecimalToScale2Exact(
+            qMeta.descuento_manual_cotizado,
+            `lineas[${i}].descuento_manual_cotizado`,
+            MAX_NUMERIC_12_2_SCALED
+          );
+          const descNivelScaled = parseDecimalToScale2Exact(
+            qMeta.descuento_nivel_cotizado,
+            `lineas[${i}].descuento_nivel_cotizado`,
+            MAX_NUMERIC_12_2_SCALED
+          );
+          const descTotalScaled = descManualScaled + descNivelScaled;
+          if (descTotalScaled > lineaBrutoScaled) {
+            throw new Error(`El descuento cotizado de la línea #${i + 1} (${linea.descripcion}) supera su importe bruto.`);
+          }
+          const lineaSubtotalNetoScaled = lineaBrutoScaled - descTotalScaled;
+
+          subtotalGeneralScaled += lineaBrutoScaled;
+          descuentoManualTotalScaled += descManualScaled;
+          if (linea.tipo_linea === "SERVICIO") {
+            descuentoServicioTotalScaled += descNivelScaled;
+          } else {
+            descuentoProductoTotalScaled += descNivelScaled;
+          }
+
+          calculatedLines.push({
+            lineaBruto: scaled2ToSafeNumber(lineaBrutoScaled, `lineas[${i}].bruto`),
+            descManual: scaled2ToSafeNumber(descManualScaled, `lineas[${i}].desc_manual`),
+            descNivel: scaled2ToSafeNumber(descNivelScaled, `lineas[${i}].desc_nivel`),
+            descTotal: scaled2ToSafeNumber(descTotalScaled, `lineas[${i}].desc_total`),
+            subtotalNeto: scaled2ToSafeNumber(lineaSubtotalNetoScaled, `lineas[${i}].subtotal_neto`),
+            cotizacion_detalle_id: qMeta.cotizacion_detalle_id,
+            origen_cotizacion: true
+          });
+        } else {
+          hasNonQuotedLines = true;
+          const cantScaled = parseDecimalToScale2Exact(cant, `lineas[${i}].cantidad`, MAX_NUMERIC_12_2_SCALED);
+          const precScaled = parseDecimalToScale2Exact(prec, `lineas[${i}].precio_unitario`, MAX_NUMERIC_12_2_SCALED);
+          const lineaBrutoScaled = roundBigIntHalfAwayFromZero(cantScaled * precScaled, BigInt(100));
+          const descManualScaled = parseDecimalToScale2Exact(descManual, `lineas[${i}].descuento`, MAX_NUMERIC_12_2_SCALED);
+          if (descManualScaled > lineaBrutoScaled) {
+            throw new Error(`El descuento manual de la línea #${i + 1} (${linea.descripcion}) no puede superar su importe bruto.`);
+          }
+          const lineaBaseScaled = lineaBrutoScaled - descManualScaled;
+          const pctAplicable = linea.tipo_linea === "SERVICIO" ? porcientoDescuentoServicio : porcientoDescuentoProducto;
+          const pctScaled = parseDecimalToScale2Exact(pctAplicable, `lineas[${i}].pct_nivel`, MAX_NUMERIC_12_2_SCALED);
+          let descNivelScaled =
+            pctScaled > BigInt(0) && lineaBaseScaled > BigInt(0)
+              ? roundBigIntHalfAwayFromZero(lineaBaseScaled * pctScaled, BigInt(10000))
+              : BigInt(0);
+          if (descNivelScaled > lineaBaseScaled) {
+            descNivelScaled = lineaBaseScaled;
+          }
+          const descTotalScaled = descManualScaled + descNivelScaled;
+          const lineaSubtotalNetoScaled = lineaBrutoScaled - descTotalScaled;
+
+          subtotalGeneralScaled += lineaBrutoScaled;
+          descuentoManualTotalScaled += descManualScaled;
+          if (linea.tipo_linea === "SERVICIO") {
+            descuentoServicioTotalScaled += descNivelScaled;
+          } else {
+            descuentoProductoTotalScaled += descNivelScaled;
+          }
+
+          calculatedLines.push({
+            lineaBruto: scaled2ToSafeNumber(lineaBrutoScaled, `lineas[${i}].bruto`),
+            descManual: scaled2ToSafeNumber(descManualScaled, `lineas[${i}].desc_manual`),
+            descNivel: scaled2ToSafeNumber(descNivelScaled, `lineas[${i}].desc_nivel`),
+            descTotal: scaled2ToSafeNumber(descTotalScaled, `lineas[${i}].desc_total`),
+            subtotalNeto: scaled2ToSafeNumber(lineaSubtotalNetoScaled, `lineas[${i}].subtotal_neto`),
+            cotizacion_detalle_id: null,
+            origen_cotizacion: false
+          });
+        }
+      }
+
+      const descuentoNivelTotalScaled = descuentoServicioTotalScaled + descuentoProductoTotalScaled;
+      const descuentoGeneralScaled = descuentoManualTotalScaled + descuentoNivelTotalScaled;
+      const subtotalNetoScaled =
+        subtotalGeneralScaled > descuentoGeneralScaled
+          ? subtotalGeneralScaled - descuentoGeneralScaled
+          : BigInt(0);
+
+      let impuestoGeneralScaled = BigInt(0);
+      if (input.porciento_impuesto !== undefined && input.porciento_impuesto !== null) {
+        const pctImp = Math.max(0, Number(input.porciento_impuesto));
+        porcientoImpuestoAplicado = pctImp;
+        const pctImpScaled = parseDecimalToScale2Exact(pctImp, "porciento_impuesto", MAX_NUMERIC_12_2_SCALED);
+        impuestoGeneralScaled =
+          pctImpScaled > BigInt(0) && subtotalNetoScaled > BigInt(0)
+            ? roundBigIntHalfAwayFromZero(subtotalNetoScaled * pctImpScaled, BigInt(10000))
+            : BigInt(0);
+      } else if (input.impuesto !== undefined && input.impuesto !== null && Number(input.impuesto) > 0) {
+        impuestoGeneralScaled = parseDecimalToScale2Exact(input.impuesto, "impuesto", MAX_NUMERIC_12_2_SCALED);
+      } else if (otQuotedContext.porciento_impuesto_cotizado !== null) {
+        porcientoImpuestoAplicado = Math.max(0, Number(otQuotedContext.porciento_impuesto_cotizado));
+        const pctImpScaled = parseDecimalToScale2Exact(
+          porcientoImpuestoAplicado,
+          "porciento_impuesto_cotizado",
+          MAX_NUMERIC_12_2_SCALED
+        );
+        impuestoGeneralScaled =
+          pctImpScaled > BigInt(0) && subtotalNetoScaled > BigInt(0)
+            ? roundBigIntHalfAwayFromZero(subtotalNetoScaled * pctImpScaled, BigInt(10000))
+            : BigInt(0);
+      }
+
+      const totalFacturaScaled = subtotalNetoScaled + impuestoGeneralScaled;
+      subtotalGeneral = scaled2ToSafeNumber(subtotalGeneralScaled, "subtotal_general");
+      descuentoManualTotal = scaled2ToSafeNumber(descuentoManualTotalScaled, "descuento_manual");
+      descuentoServicioTotal = scaled2ToSafeNumber(descuentoServicioTotalScaled, "descuento_servicio");
+      descuentoProductoTotal = scaled2ToSafeNumber(descuentoProductoTotalScaled, "descuento_producto");
+      descuentoNivelTotal = scaled2ToSafeNumber(descuentoNivelTotalScaled, "descuento_nivel");
+      descuentoGeneral = scaled2ToSafeNumber(descuentoGeneralScaled, "descuento_general");
+      impuestoGeneral = scaled2ToSafeNumber(impuestoGeneralScaled, "impuesto_general");
+      totalFactura = scaled2ToSafeNumber(totalFacturaScaled, "total_factura");
+      exactTotalScale2 = totalFacturaScaled;
+      importesCongelados = hasQuotedOtLines && !hasNonQuotedLines;
+
+      if (hasQuotedOtLines && !hasNonQuotedLines && otQuotedContext.nivel_cliente_cotizado_id != null) {
+        nivelClienteId = otQuotedContext.nivel_cliente_cotizado_id;
+        porcientoDescuentoServicio = otQuotedContext.porciento_desc_servicio_cotizado;
+        porcientoDescuentoProducto = otQuotedContext.porciento_desc_producto_cotizado;
+        porcientoDescuentoNivelLegacy =
+          porcientoDescuentoServicio === porcientoDescuentoProducto
+            ? porcientoDescuentoServicio
+            : null;
+      }
+    } else {
+      for (let i = 0; i < input.lineas.length; i++) {
+        const linea = input.lineas[i];
+        if (!linea.descripcion || !linea.descripcion.trim()) {
+          throw new Error(`La línea #${i + 1} debe contener una descripción válida.`);
+        }
+
+        // Validación estricta de tipos de línea admitidos
+        if (!["SERVICIO", "PRODUCTO", "REPUESTO"].includes(linea.tipo_linea)) {
+          throw new Error(`Tipo de línea no reconocido o no admitido en la línea #${i + 1}: ${linea.tipo_linea}`);
+        }
+
+        const cant = Number(linea.cantidad);
+        const prec = Number(linea.precio_unitario);
+        const descManual = Number(linea.descuento || 0);
+
+        if (isNaN(cant) || cant <= 0) {
+          throw new Error(`La cantidad de la línea #${i + 1} (${linea.descripcion}) debe ser mayor a 0.`);
+        }
+        if (isNaN(prec) || prec < 0) {
+          throw new Error(`El precio unitario de la línea #${i + 1} (${linea.descripcion}) no puede ser negativo.`);
+        }
+        if (isNaN(descManual) || descManual < 0) {
+          throw new Error(`El descuento de la línea #${i + 1} (${linea.descripcion}) no puede ser negativo.`);
+        }
+
+        const lineaBruto = parseFloat((cant * prec).toFixed(2));
+        if (descManual > lineaBruto) {
+          throw new Error(`El descuento manual de la línea #${i + 1} (${linea.descripcion}) no puede superar su importe bruto.`);
+        }
+
+        // Precedencia: 1. Descuento manual de línea; 2. Descuento de nivel sobre la base restante
+        const lineaBase = Math.max(0, parseFloat((lineaBruto - descManual).toFixed(2)));
+
+        const pctAplicable = linea.tipo_linea === "SERVICIO"
+          ? porcientoDescuentoServicio
+          : porcientoDescuentoProducto;
+
+        let descNivelLinea = 0.00;
+        if (pctAplicable > 0 && lineaBase > 0) {
+          descNivelLinea = parseFloat((lineaBase * (pctAplicable / 100)).toFixed(2));
+          descNivelLinea = Math.min(lineaBase, descNivelLinea);
+        }
+
+        const descTotalLinea = parseFloat((descManual + descNivelLinea).toFixed(2));
+        const lineaSubtotalNeto = Math.max(0, parseFloat((lineaBruto - descTotalLinea).toFixed(2)));
+
+        subtotalGeneral += lineaBruto;
+        descuentoManualTotal += descManual;
+        if (linea.tipo_linea === "SERVICIO") {
+          descuentoServicioTotal += descNivelLinea;
+        } else {
+          descuentoProductoTotal += descNivelLinea;
+        }
+
+        calculatedLines.push({
+          lineaBruto,
+          descManual,
+          descNivel: descNivelLinea,
+          descTotal: descTotalLinea,
+          subtotalNeto: lineaSubtotalNeto
+        });
+      }
+
+      subtotalGeneral = parseFloat(subtotalGeneral.toFixed(2));
+      descuentoManualTotal = parseFloat(descuentoManualTotal.toFixed(2));
+      descuentoServicioTotal = parseFloat(descuentoServicioTotal.toFixed(2));
+      descuentoProductoTotal = parseFloat(descuentoProductoTotal.toFixed(2));
+      descuentoNivelTotal = parseFloat((descuentoServicioTotal + descuentoProductoTotal).toFixed(2));
+      descuentoGeneral = parseFloat((descuentoManualTotal + descuentoNivelTotal).toFixed(2));
+      const subtotalNeto = Math.max(0, parseFloat((subtotalGeneral - descuentoGeneral).toFixed(2)));
+
+      // Cálculo de Impuesto
+      if (input.porciento_impuesto !== undefined && input.porciento_impuesto !== null && Number(input.porciento_impuesto) > 0) {
+        const pctImp = Math.max(0, Number(input.porciento_impuesto));
+        impuestoGeneral = parseFloat((subtotalNeto * (pctImp / 100)).toFixed(2));
+      } else if (input.impuesto !== undefined && input.impuesto !== null && Number(input.impuesto) > 0) {
+        impuestoGeneral = parseFloat(Number(input.impuesto).toFixed(2));
+      }
+
+      totalFactura = parseFloat((subtotalNeto + impuestoGeneral).toFixed(2));
+    }
 
     if (totalFactura <= 0) {
       throw new Error("El total de la factura debe ser mayor a 0.");
     }
 
-    // 5. Condición de Venta y Procesamiento de Pagos (CONTADO vs CRÉDITO)
-    const condicionVenta: CondicionVenta = input.condicion_venta || (input.pagos_iniciales && input.pagos_iniciales.length > 0 ? "CONTADO" : "CREDITO");
-
-    const pagosValidados: PagoInicialInput[] = [];
-    let montoPagadoInicial = 0;
-
-    if (condicionVenta === "CREDITO") {
-      // En venta a crédito: NO se genera pago inicial, estado = PENDIENTE, balance = total
-      montoPagadoInicial = 0;
-    } else {
-      // En venta al CONTADO: se genera el pago completo en la misma transacción
-      if (!input.pagos_iniciales || input.pagos_iniciales.length === 0) {
-        throw new Error("Debe seleccionar un tipo de pago para ventas al contado.");
-      }
-
-      const rawP = input.pagos_iniciales[0];
-      if (!rawP.tipo_pago_id || rawP.tipo_pago_id <= 0) {
-        throw new Error("Debe seleccionar un tipo de pago válido para ventas al contado.");
-      }
-
-      const tpRes = await client.query<{ codigo: string; nombre: string }>(
-        `SELECT codigo, nombre FROM admin.tipo_pago WHERE tipo_pago_id = $1`,
-        [rawP.tipo_pago_id]
-      );
-      const tipoPagoCodigo = tpRes.rows[0]?.codigo || "EFECTIVO";
-
-      let montoRecibido = Number(rawP.monto_recibido != null ? rawP.monto_recibido : (rawP.monto || totalFactura));
-      if (isNaN(montoRecibido) || montoRecibido <= 0) {
-        montoRecibido = totalFactura;
-      }
-
-      let montoDevuelta = 0;
-      if (tipoPagoCodigo === "EFECTIVO") {
-        if (montoRecibido < totalFactura) {
-          throw new Error(
-            `El monto recibido en efectivo (RD$ ${montoRecibido.toFixed(2)}) no puede ser menor al total de la factura (RD$ ${totalFactura.toFixed(2)}).`
-          );
-        }
-        montoDevuelta = parseFloat((montoRecibido - totalFactura).toFixed(2));
-      } else {
-        montoRecibido = totalFactura;
-        montoDevuelta = 0;
-      }
-
-      // En admin.pagos.monto SIEMPRE se guarda el total real de la factura (Sección 7)
-      pagosValidados.push({
-        tipo_pago_id: rawP.tipo_pago_id,
-        monto: totalFactura,
-        monto_recibido: montoRecibido,
-        monto_devuelta: montoDevuelta,
-        referencia: rawP.referencia ? rawP.referencia.trim() : null,
-        observacion: rawP.observacion ? rawP.observacion.trim() : null,
-        fecha_pago: rawP.fecha_pago || new Date()
-      });
-
-      montoPagadoInicial = totalFactura;
-    }
-
-    const balancePendiente = Math.max(0, parseFloat((totalFactura - montoPagadoInicial).toFixed(2)));
-    const estadoInicial: EstadoFactura = condicionVenta === "CONTADO" ? "PAGADA" : "PENDIENTE";
-
-    // 5.1. Validación de fecha_vencimiento (opcional, NULL permitido)
-    let fechaVencimientoObj: Date | null = null;
-    if (input.fecha_vencimiento) {
-      const fv = new Date(input.fecha_vencimiento);
-      if (isNaN(fv.getTime())) {
-        throw new Error("La fecha de vencimiento proporcionada no es válida.");
-      }
-      const ff = input.fecha_factura ? new Date(input.fecha_factura) : new Date();
-      const fvDateOnly = new Date(fv.getFullYear(), fv.getMonth(), fv.getDate());
-      const ffDateOnly = new Date(ff.getFullYear(), ff.getMonth(), ff.getDate());
-      if (fvDateOnly < ffDateOnly) {
-        throw new Error("La fecha de vencimiento no puede ser anterior a la fecha de emisión de la factura.");
-      }
-      fechaVencimientoObj = fv;
-    }
-
-    // 6. Generar Código Correlativo Canónico de Factura
-    const codigoFactura = await generarCodigoFactura(client, input.empresa_id);
-
-    // 6.1. Generar factura_id seguro bajo lock de transacción
-    const maxFacRes = await client.query(
-      `SELECT COALESCE(MAX(factura_id), 0) + 1 AS next_id FROM admin.facturas`
-    );
-    const facturaId = Number(maxFacRes.rows[0]?.next_id) || 1;
-
-    // 7. Insertar Cabecera en admin.facturas de forma tolerante a columnas
-    const facCols = await getTableColumns(client, "facturas");
-    facCols.add("empresa_id");
-
-    const facData: Record<string, unknown> = {
-      factura_id: facturaId,
+    const result = await persistPreparedInvoice({
+      client,
       empresa_id: input.empresa_id,
-      codigo_factura: codigoFactura,
-      numero_factura: codigoFactura,
-      tipo_factura_id: input.tipo_factura_id,
-      condicion_venta: condicionVenta,
+      usuario_id: input.usuario_id,
+      tipoFactura,
       cliente_id: input.cliente_id || null,
       orden_trabajo_id: input.orden_trabajo_id || null,
-      fecha_factura: input.fecha_factura || new Date(),
-      fecha_vencimiento: fechaVencimientoObj,
-      subtotal: subtotalGeneral,
-      descuento: descuentoGeneral,
-      descuento_total: descuentoGeneral,
-      nivel_cliente_id: nivelClienteId,
-      porciento_descuento_nivel: porcientoDescuentoNivelLegacy,
-      descuento_nivel: descuentoNivelTotal,
-      porciento_descuento_servicio: nivelClienteId ? porcientoDescuentoServicio : null,
-      porciento_descuento_producto: nivelClienteId ? porcientoDescuentoProducto : null,
-      descuento_servicio: descuentoServicioTotal,
-      descuento_producto: descuentoProductoTotal,
-      impuesto: impuestoGeneral,
-      impuesto_total: impuestoGeneral,
-      total: totalFactura,
-      total_factura: totalFactura,
-      monto_pagado: montoPagadoInicial,
-      balance_pendiente: balancePendiente,
-      estado: estadoInicial,
-      observacion: input.observacion ? input.observacion.trim() : null,
-      usuario_creacion_id: input.usuario_id,
-      usuario_registro: input.usuario_id,
-      fecha_creacion: new Date(),
-      fecha_registro: new Date()
-    };
-
-    const validFacEntries = Object.entries(facData).filter(([col]) => facCols.has(col));
-    const facColNames = validFacEntries.map(([col]) => col).join(", ");
-    const facPlaceholders = validFacEntries.map((_, idx) => `$${idx + 1}`).join(", ");
-    const facValues = validFacEntries.map(([, val]) => val);
-
-    const facRes = await client.query(
-      `INSERT INTO admin.facturas (${facColNames}) VALUES (${facPlaceholders}) RETURNING *`,
-      facValues
-    );
-
-    const facturaRow: FacturaRow = facRes.rows[0] || {};
-    if (!facturaRow.codigo_factura) {
-      facturaRow.codigo_factura = (facturaRow.numero_factura as string) || `FAC-${facturaId}`;
-    }
-    facturaRow.factura_id = facturaId;
-    facturaRow.condicion_venta = condicionVenta;
-    facturaRow.fecha_vencimiento = fechaVencimientoObj;
-    facturaRow.nivel_cliente_id = nivelClienteId;
-    facturaRow.porciento_descuento_nivel = porcientoDescuentoNivelLegacy;
-    facturaRow.descuento_nivel = descuentoNivelTotal;
-    facturaRow.porciento_descuento_servicio = nivelClienteId ? porcientoDescuentoServicio : null;
-    facturaRow.porciento_descuento_producto = nivelClienteId ? porcientoDescuentoProducto : null;
-    facturaRow.descuento_servicio = descuentoServicioTotal;
-    facturaRow.descuento_producto = descuentoProductoTotal;
-    facturaRow.nivel_cliente_nombre = nivelClienteNombre;
-
-    // 7.1. Salida física de Inventario para líneas PRODUCTO (FAC-2, FAC-3, Secciones 9, 10, 11)
-    // - Las líneas REPUESTO de una OT NO generan SAL_VENTA porque ya salieron vía SAL_ORDEN.
-    // - Las líneas SERVICIO NO generan inventario.
-    // - Cualquier línea PRODUCTO (sea de Venta Directa o adicional en OT) SÍ genera SAL_VENTA.
-    const lineasProducto = input.lineas.filter(l => l.tipo_linea === "PRODUCTO");
-    if (lineasProducto.length > 0) {
-      // Validar que cada producto tenga almacén asignado
-      for (let idx = 0; idx < lineasProducto.length; idx++) {
-        const lp = lineasProducto[idx];
-        if (!lp.producto_id || !lp.almacen_id) {
-          throw new Error(`El producto en la línea #${idx + 1} (${lp.descripcion}) debe tener producto y almacén asignados.`);
-        }
+      fecha_factura: input.fecha_factura,
+      fecha_vencimiento: input.fecha_vencimiento,
+      observacion: input.observacion,
+      condicion_venta: input.condicion_venta,
+      pagos_iniciales: input.pagos_iniciales,
+      lineas: input.lineas,
+      calculatedLines,
+      totals: {
+        subtotalGeneral,
+        descuentoGeneral,
+        descuentoNivelTotal,
+        descuentoServicioTotal,
+        descuentoProductoTotal,
+        impuestoGeneral,
+        totalFactura,
+        porcientoImpuesto: porcientoImpuestoAplicado,
+        nivelClienteId,
+        nivelClienteNombre,
+        porcientoDescuentoServicio,
+        porcientoDescuentoProducto,
+        porcientoDescuentoNivelLegacy,
+        origenCotizacionId: otQuotedContext ? otQuotedContext.origen_cotizacion_id : null,
+        importesCongelados,
+        exactTotalScale2
       }
-
-      // Ordenar locks por producto_id ASC, almacen_id ASC para evitar deadlocks (Sección 17)
-      const lineasOrdenadas = [...lineasProducto].sort((a, b) => {
-        if (a.producto_id! !== b.producto_id!) {
-          return a.producto_id! - b.producto_id!;
-        }
-        return (a.almacen_id || 0) - (b.almacen_id || 0);
-      });
-
-      // Generar código de operación único para agrupar movimientos de esta factura (Sección 25)
-      let codigoMovimientoOp: string | null = null;
-      try {
-        codigoMovimientoOp = await generarCodigoMovimiento(
-          client,
-          input.empresa_id,
-          INVENTORY_SYSTEM_CODES.SALIDA_VENTA
-        );
-      } catch (errMov) {
-        console.warn("Could not generate movement code via function:", errMov);
-      }
-
-      for (const lp of lineasOrdenadas) {
-        const movRes = await registrarMovimientoInventario({
-          client,
-          empresaId: input.empresa_id,
-          usuarioId: input.usuario_id,
-          tipoMovimientoCodigo: "SAL_VENTA",
-          productoId: lp.producto_id!,
-          almacenId: lp.almacen_id!,
-          cantidad: Number(lp.cantidad),
-          referencia: codigoFactura,
-          codigoMovimiento: codigoMovimientoOp,
-          observacion: `Venta Factura ${codigoFactura} (${tipoFactura.codigo})`
-        });
-
-        // Sección 11: Vincular salida original en la línea de detalle
-        lp.movimiento_inventario_id = movRes.movimientoId;
-
-        // Snapshot del costo unitario (PMP del almacén) si no fue provisto
-        if (lp.costo_unitario == null) {
-          lp.costo_unitario = movRes.costoUnitario;
-        }
-      }
-    }
-
-    // 7.2. Para facturas desde Orden de Trabajo (OT), vincular el movimiento real SAL_ORDEN ya emitido
-    if (input.orden_trabajo_id) {
-      for (const linea of input.lineas) {
-        if (!linea.movimiento_inventario_id && linea.producto_id && linea.tipo_linea !== "SERVICIO") {
-          try {
-            const movOtRes = await client.query<{ movimiento_inventario_id: number; costo_unitario: number }>(
-              `SELECT mi.movimiento_inventario_id, mi.costo_unitario
-               FROM admin.movimientos_inventario mi
-               JOIN admin.tipo_movimiento_inventario tm ON mi.tipo_movimiento_id = tm.tipo_movimiento_id
-               WHERE mi.empresa_id = $1
-                 AND mi.producto_id = $2
-                 AND (
-                   ($3::int IS NOT NULL AND mi.orden_producto_id = $3::int)
-                   OR ($4::int IS NOT NULL AND mi.orden_trabajo_id = $4::int)
-                 )
-                 AND tm.naturaleza = 'SALIDA'
-                 AND NOT EXISTS (
-                   SELECT 1 FROM admin.movimientos_inventario rev
-                   WHERE rev.movimiento_origen_id = mi.movimiento_inventario_id
-                 )
-               ORDER BY
-                 (CASE WHEN $3::int IS NOT NULL AND mi.orden_producto_id = $3::int THEN 0 ELSE 1 END),
-                 mi.movimiento_inventario_id DESC
-               LIMIT 1;`,
-              [input.empresa_id, linea.producto_id, linea.orden_producto_id || null, input.orden_trabajo_id]
-            );
-            if (movOtRes.rows && movOtRes.rows.length > 0) {
-              linea.movimiento_inventario_id = movOtRes.rows[0].movimiento_inventario_id;
-              if (linea.costo_unitario == null && movOtRes.rows[0].costo_unitario != null) {
-                linea.costo_unitario = Number(movOtRes.rows[0].costo_unitario);
-              }
-            }
-          } catch (otMovErr) {
-            console.warn("Could not query existing OT inventory movement:", otMovErr);
-          }
-        }
-      }
-    }
-
-    // 8. Insertar Líneas en admin.detalle_factura (Snapshot Inmutable)
-    const insertedDetalles: DetalleFacturaRow[] = [];
-    const detCols = await getTableColumns(client, "detalle_factura");
-
-    const maxDetRes = await client.query(
-      `SELECT COALESCE(MAX(detalle_factura_id), 0) AS max_id FROM admin.detalle_factura`
-    );
-    let nextDetalleId = Number(maxDetRes.rows[0]?.max_id) || 0;
-
-    const numLineas = input.lineas.length;
-
-    for (let idx = 0; idx < numLineas; idx++) {
-      const linea = input.lineas[idx];
-      const calc = calculatedLines[idx];
-      nextDetalleId += 1;
-      const cant = Number(linea.cantidad);
-      const prec = Number(linea.precio_unitario);
-      const descTotalLinea = calc ? calc.descTotal : Number(linea.descuento || 0);
-      const sub = calc ? calc.subtotalNeto : Math.max(0, parseFloat(((cant * prec) - descTotalLinea).toFixed(2)));
-
-      const detData: Record<string, unknown> = {
-        detalle_factura_id: nextDetalleId,
-        factura_id: facturaId,
-        almacen_id: linea.almacen_id || null,
-        tipo_linea: linea.tipo_linea,
-        tipo_detalle: linea.tipo_linea === "REPUESTO" ? "PRODUCTO" : linea.tipo_linea,
-        producto_id: linea.producto_id || null,
-        servicio_id: linea.orden_servicio_id || linea.tipo_servicio_id || null,
-        tipo_servicio_id: linea.tipo_servicio_id || null,
-        orden_servicio_id: linea.orden_servicio_id || null,
-        orden_producto_id: linea.orden_producto_id || null,
-        movimiento_inventario_id: linea.movimiento_inventario_id || null,
-        codigo: linea.codigo ? linea.codigo.trim() : null,
-        descripcion: linea.descripcion.trim(),
-        cantidad: cant,
-        precio_unitario: prec,
-        descuento: descTotalLinea,
-        subtotal: sub,
-        costo_unitario: linea.costo_unitario != null ? Number(linea.costo_unitario) : null,
-        usuario_creacion_id: input.usuario_id,
-        usuario_registro: input.usuario_id,
-        fecha_creacion: new Date(),
-        fecha_registro: new Date()
-      };
-
-      const validDetEntries = Object.entries(detData).filter(([col]) => detCols.has(col));
-      const detColNames = validDetEntries.map(([col]) => col).join(", ");
-      const detPlaceholders = validDetEntries.map((_, idx) => `$${idx + 1}`).join(", ");
-      const detValues = validDetEntries.map(([, val]) => val);
-
-      const detRes = await client.query(
-        `INSERT INTO admin.detalle_factura (${detColNames}) VALUES (${detPlaceholders}) RETURNING *`,
-        detValues
-      );
-
-      insertedDetalles.push(detRes.rows[0]);
-
-      // Registrar trazabilidad explícita en admin.detalle_factura_movimiento para líneas físicas
-      if (linea.movimiento_inventario_id && linea.tipo_linea !== "SERVICIO" && !linea.orden_servicio_id) {
-        try {
-          await registrarDetalleFacturaMovimiento(
-            client,
-            nextDetalleId,
-            linea.movimiento_inventario_id,
-            cant,
-            input.usuario_id
-          );
-        } catch (traceErr) {
-          console.warn("Could not register detalle_factura_movimiento:", traceErr);
-        }
-      }
-    }
-
-    // 9. Insertar Pagos Iniciales en admin.pagos (si existen)
-    const insertedPagos: PagoRow[] = [];
-    if (pagosValidados.length > 0) {
-      const pagoCols = await getTableColumns(client, "pagos");
-
-      const maxPagoRes = await client.query(
-        `SELECT COALESCE(MAX(pago_id), 0) AS max_id FROM admin.pagos`
-      );
-      let nextPagoId = Number(maxPagoRes.rows[0]?.max_id) || 0;
-
-      for (const p of pagosValidados) {
-        nextPagoId += 1;
-        const pagoData: Record<string, unknown> = {
-          pago_id: nextPagoId,
-          factura_id: facturaId,
-          tipo_pago_id: p.tipo_pago_id,
-          monto: Number(p.monto),
-          monto_pago: Number(p.monto),
-          monto_recibido: p.monto_recibido != null ? Number(p.monto_recibido) : Number(p.monto),
-          monto_devuelta: p.monto_devuelta != null ? Number(p.monto_devuelta) : 0,
-          referencia: p.referencia ? p.referencia.trim() : null,
-          observacion: p.observacion ? p.observacion.trim() : null,
-          fecha_pago: p.fecha_pago || new Date(),
-          estado: "APLICADO",
-          usuario_id: input.usuario_id,
-          usuario_registro: input.usuario_id,
-          fecha_creacion: new Date(),
-          fecha_registro: new Date()
-        };
-
-        const validPagoEntries = Object.entries(pagoData).filter(([col]) => pagoCols.has(col));
-        const pagoColNames = validPagoEntries.map(([col]) => col).join(", ");
-        const pagoPlaceholders = validPagoEntries.map((_, idx) => `$${idx + 1}`).join(", ");
-        const pagoValues = validPagoEntries.map(([, val]) => val);
-
-        const pagoRes = await client.query(
-          `INSERT INTO admin.pagos (${pagoColNames}) VALUES (${pagoPlaceholders}) RETURNING *, monto_pago AS monto`,
-          pagoValues
-        );
-        const rPago = pagoRes.rows[0] || {};
-        insertedPagos.push({
-          ...rPago,
-          monto: Number(rPago.monto_pago != null ? rPago.monto_pago : p.monto),
-          monto_pago: Number(rPago.monto_pago != null ? rPago.monto_pago : p.monto)
-        });
-      }
-    }
-
-    // 10. Actualizar bandera facturado en orden de trabajo (sincronización legacy)
-    // La OT permanece en LISTA_ENTREGA hasta que el usuario ejecute la entrega en taller (Sección 16 y 17)
-    if (input.orden_trabajo_id) {
-      await client.query(`
-        UPDATE admin.ordenes_trabajo
-        SET facturado = true,
-            fecha_facturacion = NOW(),
-            usuario_facturacion_id = $2
-        WHERE orden_trabajo_id = $1
-      `, [input.orden_trabajo_id, input.usuario_id]);
-    }
+    });
 
     if (isInternalTransaction) {
       await client.query("COMMIT");
     }
 
-    facturaRow.tipo_factura_codigo = tipoFactura.codigo;
-    facturaRow.tipo_factura_nombre = tipoFactura.nombre;
-
-    return {
-      factura: facturaRow,
-      detalles: insertedDetalles,
-      pagos: insertedPagos
-    };
+    return result;
 
   } catch (err) {
     if (isInternalTransaction) {
@@ -940,6 +1355,325 @@ export async function crearFactura(
       client.release();
     }
   }
+}
+
+/**
+ * Emite una factura directamente desde una cotización aprobada y bloqueada FOR UPDATE,
+ * preservando importes exactos con aritmética decimal BigInt (diferencia RD$ 0.00),
+ * generando salida SAL_VENTA únicamente para líneas PRODUCTO (nunca SERVICIO),
+ * soportando CONTADO y CREDITO sin alterar el flujo estándar de crearFactura.
+ */
+export async function crearFacturaDesdeCotizacionAprobada(
+  input: CrearFacturaDesdeCotizacionInput,
+  client: PoolClient
+): Promise<FacturaCompletaResult> {
+  if (!client) {
+    throw new QuoteError("INTERNAL_ERROR", "La emisión desde cotización requiere una transacción activa.", 500);
+  }
+  if (!input.empresa_id || input.empresa_id <= 0) {
+    throw new QuoteError("VALIDATION_ERROR", "empresa_id es obligatorio.", 422);
+  }
+  if (!input.usuario_id || input.usuario_id <= 0) {
+    throw new QuoteError("VALIDATION_ERROR", "usuario_id es obligatorio.", 422);
+  }
+  if (!input.tipo_factura_id || input.tipo_factura_id <= 0) {
+    throw new QuoteError("INVALID_INVOICE_TYPE", "El tipo de factura es obligatorio.", 422);
+  }
+  if (!input.cotizacion_lineas || input.cotizacion_lineas.length === 0) {
+    throw new QuoteError("VALIDATION_ERROR", "La cotización no contiene líneas facturables.", 422);
+  }
+
+  const hdr = input.cotizacion_header;
+
+  // Orden global de locks (Paso 2): Advisory lock de facturación tras lock de cotizaciones
+  await client.query("SELECT pg_advisory_xact_lock($1)", [BILLING_ADVISORY_LOCK_ID]);
+
+  try {
+    await ensureReversalTraceabilitySchema(client);
+  } catch (eTrace) {
+    console.warn("Could not ensure reversal traceability schema:", eTrace);
+  }
+
+  // 1. Validar tipo de factura (prohíbe COT y NC)
+  const tfCols = await getTableColumns(client, "tipo_factura");
+  const tfRes = await client.query<{
+    tipo_factura_id: number;
+    codigo: string;
+    nombre: string;
+    estado?: string | null;
+    activo?: boolean;
+  }>(
+    `SELECT tipo_factura_id, codigo, nombre${tfCols.has("estado") ? ", estado" : ""}${tfCols.has("activo") ? ", activo" : ""}
+     FROM admin.tipo_factura
+     WHERE tipo_factura_id = $1`,
+    [input.tipo_factura_id]
+  );
+  if (!tfRes.rows || tfRes.rows.length === 0) {
+    throw new QuoteError("INVALID_INVOICE_TYPE", `El tipo de factura #${input.tipo_factura_id} no existe.`, 422);
+  }
+  const tipoFactura = tfRes.rows[0];
+  if (
+    (tfCols.has("activo") && tipoFactura.activo === false) ||
+    (tfCols.has("estado") && tipoFactura.estado != null && String(tipoFactura.estado).toUpperCase() !== "ACTIVO")
+  ) {
+    throw new QuoteError("INVALID_INVOICE_TYPE", `El tipo de factura '${tipoFactura.nombre}' está inactivo.`, 422);
+  }
+  const tfCodigo = String(tipoFactura.codigo || "").trim().toUpperCase();
+  if (tfCodigo === "COT" || tfCodigo === "NC" || tfCodigo === "COTIZACION" || tfCodigo === "NOTA_CREDITO") {
+    throw new QuoteError(
+      "INVALID_INVOICE_TYPE",
+      `El tipo de documento '${tfCodigo}' no es válido para emitir una factura comercial.`,
+      422
+    );
+  }
+
+  // 2. Validar cliente activo
+  const cliCols = await getTableColumns(client, "clientes");
+  const cliRes = await client.query<{
+    cliente_id: number;
+    activo?: boolean | null;
+    fecha_eliminacion?: Date | null;
+  }>(
+    `SELECT cliente_id, fecha_eliminacion
+            ${cliCols.has("activo") ? ", activo" : ""}
+     FROM admin.clientes
+     WHERE cliente_id = $1 AND empresa_id = $2`,
+    [hdr.cliente_id, input.empresa_id]
+  );
+  if (!cliRes.rows || cliRes.rows.length === 0 || cliRes.rows[0].fecha_eliminacion != null) {
+    throw new QuoteError("CLIENT_INACTIVE", "El cliente de la cotización no existe o fue eliminado.", 422);
+  }
+  if (cliCols.has("activo") && cliRes.rows[0].activo === false) {
+    throw new QuoteError("CLIENT_INACTIVE", "El cliente de la cotización se encuentra inactivo.", 422);
+  }
+
+  // 3. Revalidar importes línea por línea y total con BigInt dentro de límites NUMERIC(12,2)
+  let subtotalBrutoScaled = BigInt(0);
+  let descManualTotalScaled = BigInt(0);
+  let descServicioTotalScaled = BigInt(0);
+  let descProductoTotalScaled = BigInt(0);
+
+  const invoiceLines: LineaFacturaInput[] = [];
+  const calculatedLines: CalculatedInvoiceLine[] = [];
+
+  for (let i = 0; i < input.cotizacion_lineas.length; i++) {
+    const line = input.cotizacion_lineas[i];
+    if (line.tipo_linea !== "SERVICIO" && line.tipo_linea !== "PRODUCTO") {
+      throw new QuoteError("VALIDATION_ERROR", `Tipo de línea no soportado en detalle #${i + 1}.`, 422);
+    }
+
+    const cantScaled = parseDecimalToScale2Exact(line.cantidad, `cotizacion_lineas[${i}].cantidad`, MAX_NUMERIC_12_2_SCALED);
+    if (cantScaled <= BigInt(0)) {
+      throw new QuoteError("VALIDATION_ERROR", `La cantidad de la línea #${i + 1} debe ser mayor a 0.`, 422);
+    }
+    const precScaled = parseDecimalToScale2Exact(line.precio_unitario, `cotizacion_lineas[${i}].precio_unitario`, MAX_NUMERIC_12_2_SCALED);
+    const descManualScaled = parseDecimalToScale2Exact(line.descuento_manual_monto, `cotizacion_lineas[${i}].descuento_manual`, MAX_NUMERIC_12_2_SCALED);
+    const descNivelScaled = parseDecimalToScale2Exact(line.descuento_nivel_monto, `cotizacion_lineas[${i}].descuento_nivel`, MAX_NUMERIC_12_2_SCALED);
+
+    const lineaBrutoScaled = roundBigIntHalfAwayFromZero(cantScaled * precScaled, BigInt(100));
+    if (lineaBrutoScaled > MAX_NUMERIC_12_2_SCALED) {
+      throw new QuoteError(
+        "PRECISION_INCOMPATIBLE",
+        `El importe bruto de la línea #${i + 1} excede NUMERIC(12,2) de Facturación.`,
+        422
+      );
+    }
+
+    const descTotalLineScaled = descManualScaled + descNivelScaled;
+    assertExactMonetaryMatch(
+      line.descuento_total_monto,
+      scaled2ToSafeNumber(descTotalLineScaled, `cotizacion_lineas[${i}].descuento_total`),
+      `cotizacion_lineas[${i}].descuento_total`
+    );
+
+    if (descTotalLineScaled > lineaBrutoScaled) {
+      throw new QuoteError("PRECISION_INCOMPATIBLE", `Los descuentos de la línea #${i + 1} superan su importe bruto.`, 422);
+    }
+    const lineaSubtotalNetoScaled = lineaBrutoScaled - descTotalLineScaled;
+    assertExactMonetaryMatch(
+      line.subtotal_neto,
+      scaled2ToSafeNumber(lineaSubtotalNetoScaled, `cotizacion_lineas[${i}].subtotal_neto`),
+      `cotizacion_lineas[${i}].subtotal_neto`
+    );
+
+    if (line.tipo_linea === "PRODUCTO") {
+      if (!line.producto_id || !line.almacen_id) {
+        throw new QuoteError(
+          "WAREHOUSE_INVALID",
+          `La línea de producto #${i + 1} (${line.descripcion}) requiere producto_id y almacen_id válidos.`,
+          422
+        );
+      }
+
+      const prodCheck = await client.query<{ estado: string | null }>(
+        `SELECT COALESCE(estado, 'ACTIVO') AS estado
+         FROM admin.productos
+         WHERE producto_id = $1 AND empresa_id = $2`,
+        [line.producto_id, input.empresa_id]
+      );
+      if (!prodCheck.rows || prodCheck.rows.length === 0 || String(prodCheck.rows[0].estado || "").toUpperCase() !== "ACTIVO") {
+        throw new QuoteError(
+          "PRODUCT_INACTIVE",
+          `El producto '${line.descripcion}' (#${line.producto_id}) no existe o está inactivo.`,
+          422
+        );
+      }
+
+      const almCheck = await client.query<{ estado: string | null }>(
+        `SELECT estado
+         FROM admin.almacenes
+         WHERE almacen_id = $1 AND empresa_id = $2`,
+        [line.almacen_id, input.empresa_id]
+      );
+      if (!almCheck.rows || almCheck.rows.length === 0 || String(almCheck.rows[0].estado || "").toUpperCase() !== "ACTIVO") {
+        throw new QuoteError(
+          "WAREHOUSE_INVALID",
+          `El almacén #${line.almacen_id} no pertenece a la empresa o está inactivo.`,
+          422
+        );
+      }
+    }
+
+    subtotalBrutoScaled += lineaBrutoScaled;
+    descManualTotalScaled += descManualScaled;
+    if (line.tipo_linea === "SERVICIO") {
+      descServicioTotalScaled += descNivelScaled;
+    } else {
+      descProductoTotalScaled += descNivelScaled;
+    }
+
+    invoiceLines.push({
+      tipo_linea: line.tipo_linea,
+      almacen_id: line.tipo_linea === "PRODUCTO" ? line.almacen_id : null,
+      producto_id: line.tipo_linea === "PRODUCTO" ? line.producto_id : null,
+      tipo_servicio_id: line.tipo_linea === "SERVICIO" ? line.tipo_servicio_id : null,
+      orden_servicio_id: null,
+      orden_producto_id: null,
+      codigo: line.codigo || (line.tipo_linea === "SERVICIO" ? "SRV-COT" : "PRD-COT"),
+      descripcion: line.descripcion,
+      cantidad: scaled2ToSafeNumber(cantScaled, `cotizacion_lineas[${i}].cantidad`),
+      precio_unitario: scaled2ToSafeNumber(precScaled, `cotizacion_lineas[${i}].precio_unitario`),
+      descuento: scaled2ToSafeNumber(descManualScaled, `cotizacion_lineas[${i}].descuento_manual`),
+      costo_unitario: line.costo_unitario_snapshot != null ? Number(line.costo_unitario_snapshot) : null
+    });
+
+    calculatedLines.push({
+      lineaBruto: scaled2ToSafeNumber(lineaBrutoScaled, `cotizacion_lineas[${i}].linea_bruto`),
+      descManual: scaled2ToSafeNumber(descManualScaled, `cotizacion_lineas[${i}].desc_manual`),
+      descNivel: scaled2ToSafeNumber(descNivelScaled, `cotizacion_lineas[${i}].desc_nivel`),
+      descTotal: scaled2ToSafeNumber(descTotalLineScaled, `cotizacion_lineas[${i}].desc_total`),
+      subtotalNeto: scaled2ToSafeNumber(lineaSubtotalNetoScaled, `cotizacion_lineas[${i}].subtotal_neto`),
+      cotizacion_detalle_id: line.cotizacion_detalle_id,
+      origen_cotizacion: true
+    });
+  }
+
+  const descNivelTotalScaled = descServicioTotalScaled + descProductoTotalScaled;
+  const descTotalScaled = descManualTotalScaled + descNivelTotalScaled;
+  if (descTotalScaled > subtotalBrutoScaled) {
+    throw new QuoteError("PRECISION_INCOMPATIBLE", "Los descuentos totales exceden el subtotal bruto.", 422);
+  }
+  const subtotalNetoScaled = subtotalBrutoScaled - descTotalScaled;
+
+  const pctImpScaled = parseDecimalToScale2Exact(hdr.impuesto_porcentaje ?? 0, "impuesto_porcentaje", MAX_NUMERIC_12_2_SCALED);
+  const impuestoScaled =
+    pctImpScaled > BigInt(0) && subtotalNetoScaled > BigInt(0)
+      ? roundBigIntHalfAwayFromZero(subtotalNetoScaled * pctImpScaled, BigInt(10000))
+      : BigInt(0);
+  const totalScaled = subtotalNetoScaled + impuestoScaled;
+
+  if (totalScaled > MAX_NUMERIC_12_2_SCALED || subtotalBrutoScaled > MAX_NUMERIC_12_2_SCALED) {
+    throw new QuoteError(
+      "PRECISION_INCOMPATIBLE",
+      "Los totales de la cotización superan el límite NUMERIC(12,2) de Facturación.",
+      422
+    );
+  }
+  if (totalScaled <= BigInt(0)) {
+    throw new QuoteError("INVALID_AMOUNT", "El total de la factura generada debe ser mayor a 0.", 422);
+  }
+
+  // Verificar coincidencia RD$ 0.00 respecto a cabecera cotizada
+  assertExactMonetaryMatch(hdr.subtotal_bruto, scaled2ToSafeNumber(subtotalBrutoScaled, "subtotal_bruto"), "cabecera.subtotal_bruto");
+  assertExactMonetaryMatch(hdr.descuento_manual_monto, scaled2ToSafeNumber(descManualTotalScaled, "descuento_manual"), "cabecera.descuento_manual");
+  assertExactMonetaryMatch(hdr.descuento_nivel_monto, scaled2ToSafeNumber(descNivelTotalScaled, "descuento_nivel"), "cabecera.descuento_nivel");
+  assertExactMonetaryMatch(hdr.descuento_total, scaled2ToSafeNumber(descTotalScaled, "descuento_total"), "cabecera.descuento_total");
+  assertExactMonetaryMatch(hdr.impuesto_total, scaled2ToSafeNumber(impuestoScaled, "impuesto_total"), "cabecera.impuesto_total");
+  assertExactMonetaryMatch(hdr.total, scaled2ToSafeNumber(totalScaled, "total"), "cabecera.total");
+
+  // 4. Validar condición de venta y pago
+  const condicionVenta: CondicionVenta = input.condicion_venta === "CREDITO" ? "CREDITO" : "CONTADO";
+  if (condicionVenta === "CREDITO") {
+    if (input.pagos_iniciales && input.pagos_iniciales.length > 0) {
+      throw new QuoteError("VALIDATION_ERROR", "Una factura a crédito no puede registrar pagos iniciales.", 422);
+    }
+  } else {
+    if (!input.pagos_iniciales || input.pagos_iniciales.length === 0) {
+      throw new QuoteError("VALIDATION_ERROR", "Debe proporcionar los datos de pago para emitir la factura al contado.", 422);
+    }
+    const tpId = Number(input.pagos_iniciales[0]?.tipo_pago_id);
+    if (!Number.isInteger(tpId) || tpId <= 0) {
+      throw new QuoteError("VALIDATION_ERROR", "Debe seleccionar una forma de pago válida.", 422);
+    }
+    const tpCols = await getTableColumns(client, "tipo_pago");
+    const tpCheck = await client.query<{ codigo: string; estado?: string | null; activo?: boolean }>(
+      `SELECT codigo${tpCols.has("estado") ? ", estado" : ""}${tpCols.has("activo") ? ", activo" : ""} FROM admin.tipo_pago WHERE tipo_pago_id = $1`,
+      [tpId]
+    );
+    if (
+      !tpCheck.rows ||
+      tpCheck.rows.length === 0 ||
+      (tpCols.has("activo") && tpCheck.rows[0].activo === false) ||
+      (tpCols.has("estado") && tpCheck.rows[0].estado != null && String(tpCheck.rows[0].estado).toUpperCase() !== "ACTIVO")
+    ) {
+      throw new QuoteError("VALIDATION_ERROR", `La forma de pago #${tpId} no existe o está inactiva.`, 422);
+    }
+    if (String(tpCheck.rows[0].codigo || "").toUpperCase() === "CREDITO") {
+      throw new QuoteError("VALIDATION_ERROR", "La forma de pago CREDITO no puede usarse en condición CONTADO.", 422);
+    }
+  }
+
+  const pctServNum = Number(hdr.porciento_descuento_servicio ?? 0);
+  const pctProdNum = Number(hdr.porciento_descuento_producto ?? 0);
+  const pctLegacyNum = pctServNum === pctProdNum ? pctServNum : null;
+
+  return persistPreparedInvoice({
+    client,
+    empresa_id: input.empresa_id,
+    usuario_id: input.usuario_id,
+    tipoFactura: {
+      tipo_factura_id: Number(tipoFactura.tipo_factura_id),
+      codigo: String(tipoFactura.codigo),
+      nombre: String(tipoFactura.nombre)
+    },
+    cliente_id: hdr.cliente_id,
+    orden_trabajo_id: null,
+    fecha_factura: input.fecha_factura,
+    fecha_vencimiento: input.fecha_vencimiento,
+    observacion: input.observacion ?? `Factura generada desde cotización aprobada ${hdr.codigo_cotizacion}`,
+    condicion_venta: condicionVenta,
+    pagos_iniciales: input.pagos_iniciales,
+    lineas: invoiceLines,
+    calculatedLines,
+    totals: {
+      subtotalGeneral: scaled2ToSafeNumber(subtotalBrutoScaled, "subtotal_general"),
+      descuentoGeneral: scaled2ToSafeNumber(descTotalScaled, "descuento_general"),
+      descuentoNivelTotal: scaled2ToSafeNumber(descNivelTotalScaled, "descuento_nivel"),
+      descuentoServicioTotal: scaled2ToSafeNumber(descServicioTotalScaled, "descuento_servicio"),
+      descuentoProductoTotal: scaled2ToSafeNumber(descProductoTotalScaled, "descuento_producto"),
+      impuestoGeneral: scaled2ToSafeNumber(impuestoScaled, "impuesto_general"),
+      totalFactura: scaled2ToSafeNumber(totalScaled, "total_factura"),
+      porcientoImpuesto: scaled2ToSafeNumber(pctImpScaled, "porciento_impuesto"),
+      nivelClienteId: hdr.nivel_cliente_id,
+      nivelClienteNombre: hdr.nivel_cliente_nombre ?? null,
+      porcientoDescuentoServicio: pctServNum,
+      porcientoDescuentoProducto: pctProdNum,
+      porcientoDescuentoNivelLegacy: pctLegacyNum,
+      origenCotizacionId: hdr.cotizacion_id,
+      importesCongelados: true,
+      exactTotalScale2: totalScaled
+    }
+  });
 }
 
 /**
@@ -963,7 +1697,27 @@ export async function getOrCreateInvoiceForWorkOrder(
       await client.query("BEGIN");
     }
 
-    // 1. Verificar si ya existe una factura activa para esta orden (Sección 9)
+    // 1. Bloquear la Orden de Trabajo PRIMERO para prevenir deadlocks con ajustes/consumos concurrentes
+    const otCols = await getTableColumns(client, "ordenes_trabajo");
+    const hasOtOrigin = otCols.has("origen_cotizacion_id");
+    const otRes = await client.query(`
+      SELECT ot.orden_trabajo_id, ot.codigo_orden, ot.cliente_id, c.empresa_id,
+             ot.estado_orden_id, eot.codigo AS estado_codigo, eot.nombre AS estado_nombre
+             ${hasOtOrigin ? ", ot.origen_cotizacion_id" : ""}
+      FROM admin.ordenes_trabajo ot
+      JOIN admin.clientes c ON ot.cliente_id = c.cliente_id
+      LEFT JOIN admin.estado_orden_trabajo eot ON ot.estado_orden_id = eot.estado_orden_id
+      WHERE ot.orden_trabajo_id = $1
+      FOR UPDATE OF ot
+    `, [input.orden_trabajo_id]);
+
+    if (!otRes.rows || otRes.rows.length === 0) {
+      throw new Error(`La Orden de Trabajo #${input.orden_trabajo_id} no existe.`);
+    }
+
+    const ot = otRes.rows[0];
+
+    // 2. Verificar si ya existe una factura activa para esta orden (Sección 9)
     const facCols = await getTableColumns(client, "facturas");
     const colCondicion = facCols.has("condicion_venta") ? "f.condicion_venta" : "'CONTADO'";
     const existingFacRes = await client.query(`
@@ -1002,24 +1756,12 @@ export async function getOrCreateInvoiceForWorkOrder(
       };
     }
 
-    // 2. Si no existe factura activa, cargar la OT y bloquearla (Sección 10, 11, 12)
-    const otRes = await client.query(`
-      SELECT ot.orden_trabajo_id, ot.codigo_orden, ot.cliente_id, c.empresa_id,
-             ot.estado_orden_id, eot.codigo AS estado_codigo, eot.nombre AS estado_nombre
-      FROM admin.ordenes_trabajo ot
-      JOIN admin.clientes c ON ot.cliente_id = c.cliente_id
-      LEFT JOIN admin.estado_orden_trabajo eot ON ot.estado_orden_id = eot.estado_orden_id
-      WHERE ot.orden_trabajo_id = $1
-      FOR UPDATE OF ot
-    `, [input.orden_trabajo_id]);
+    const osCols = await getTableColumns(client, "orden_servicios");
+    const opCols = await getTableColumns(client, "orden_productos");
+    const hasOsExcl = osCols.has("excluida_alcance");
+    const hasOpExcl = opCols.has("excluida_alcance");
 
-    if (!otRes.rows || otRes.rows.length === 0) {
-      throw new Error(`La Orden de Trabajo #${input.orden_trabajo_id} no existe.`);
-    }
-
-    const ot = otRes.rows[0];
-
-    // 3. Consultar servicios activos
+    // 3. Consultar servicios activos no excluidos
     const servicesRes = await client.query(`
       SELECT
         os.orden_servicio_id,
@@ -1036,10 +1778,11 @@ export async function getOrCreateInvoiceForWorkOrder(
       FROM admin.orden_servicios os
       LEFT JOIN admin.tipo_servicio ts ON os.tipo_servicio_id = ts.tipo_servicio_id
       WHERE os.orden_trabajo_id = $1 AND (os.activo IS DISTINCT FROM false)
+        ${hasOsExcl ? "AND COALESCE(os.excluida_alcance, false) = false" : ""}
       ORDER BY os.orden_servicio_id ASC
     `, [input.orden_trabajo_id]);
 
-    // 4. Consultar repuestos estrictamente utilizados (utilizado = true) (Sección 6)
+    // 4. Consultar repuestos estrictamente utilizados (utilizado = true) y no excluidos (Sección 6)
     const partsRes = await client.query(`
       SELECT
         op.orden_producto_id,
@@ -1058,6 +1801,7 @@ export async function getOrCreateInvoiceForWorkOrder(
       LEFT JOIN admin.productos p ON op.producto_id = p.producto_id
       WHERE op.orden_trabajo_id = $1
         AND op.utilizado = true
+        ${hasOpExcl ? "AND COALESCE(op.excluida_alcance, false) = false" : ""}
       ORDER BY op.orden_producto_id ASC
     `, [input.orden_trabajo_id]);
 
@@ -1092,6 +1836,23 @@ export async function getOrCreateInvoiceForWorkOrder(
     }
 
     if (lineas.length === 0) {
+      let hasExcludedLinesInOt = false;
+      if (hasOsExcl || hasOpExcl) {
+        const exclRes = await client.query<{ found: number }>(`
+          SELECT 1 AS found
+          WHERE ${hasOsExcl ? "EXISTS (SELECT 1 FROM admin.orden_servicios WHERE orden_trabajo_id = $1 AND COALESCE(excluida_alcance, false) = true)" : "false"}
+             OR ${hasOpExcl ? "EXISTS (SELECT 1 FROM admin.orden_productos WHERE orden_trabajo_id = $1 AND COALESCE(excluida_alcance, false) = true)" : "false"}
+          LIMIT 1
+        `, [input.orden_trabajo_id]);
+        hasExcludedLinesInOt = exclRes.rows.length > 0;
+      }
+      if ((hasOtOrigin && ot.origen_cotizacion_id != null) || hasExcludedLinesInOt) {
+        const errSinConceptos: Error & { code?: string } = new Error(
+          `La orden de trabajo ${ot.codigo_orden || `#${input.orden_trabajo_id}`} quedó sin conceptos facturables tras los ajustes aplicados. Debe registrar al menos un concepto adicional ejecutado antes de facturar.`
+        );
+        errSinConceptos.code = "OT_SIN_CONCEPTOS_FACTURABLES";
+        throw errSinConceptos;
+      }
       lineas.push({
         tipo_linea: "SERVICIO",
         codigo: "SRV-TALLER",

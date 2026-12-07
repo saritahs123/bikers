@@ -13,9 +13,24 @@ const path = require('path');
 const { execSync } = require('child_process');
 const { Client } = require('pg');
 
-const SUPERUSER_URL = 'postgresql://postgres:Sarita5171995@127.0.0.1:5432/postgres';
+const dotenv = require('dotenv');
+
+dotenv.config({ path: path.resolve(process.cwd(), '.env.test.local') });
+
 const REHEARSAL_DB_NAME = 'bikers_rehearsal_db';
-const REHEARSAL_URL = `postgresql://bikers_test:Sarita5171995@127.0.0.1:5432/${REHEARSAL_DB_NAME}`;
+const baseTestUrl = process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL) : null;
+if (!baseTestUrl) {
+  throw new Error('DATABASE_URL no definida en .env.test.local o variables de entorno.');
+}
+const REHEARSAL_URL =
+  process.env.REHEARSAL_DATABASE_URL ||
+  `${baseTestUrl.protocol}//${baseTestUrl.username}:${baseTestUrl.password}@${baseTestUrl.host}/${REHEARSAL_DB_NAME}`;
+const SUPERUSER_URL = process.env.PG_SUPERUSER_URL || baseTestUrl.toString();
+const superUrlObj = new URL(SUPERUSER_URL);
+const PG_SUPERUSER = decodeURIComponent(superUrlObj.username || 'postgres');
+const PG_SUPER_PASS = process.env.PGPASSWORD || decodeURIComponent(superUrlObj.password || '');
+const PG_HOST = superUrlObj.hostname || '127.0.0.1';
+const PG_PORT = superUrlObj.port || '5432';
 const PG_DUMP_PATH = '"C:\\Program Files\\PostgreSQL\\18\\bin\\pg_dump.exe"';
 const PSQL_PATH = '"C:\\Program Files\\PostgreSQL\\18\\bin\\psql.exe"';
 
@@ -48,13 +63,13 @@ async function main() {
   // 2. Clonar esquema admin desde bikers_dbtest hacia bikers_rehearsal_db usando pg_dump + psql
   console.log('\n[PASO 2] Clonando esquema admin hacia bikers_rehearsal_db...');
   const dumpFile = path.resolve(process.cwd(), 'temp_rehearsal_dump.sql');
-  const pgEnv = { ...process.env, PGPASSWORD: 'Sarita5171995' };
+  const pgEnv = { ...process.env, PGPASSWORD: PG_SUPER_PASS };
 
   try {
-    execSync(`${PG_DUMP_PATH} -h 127.0.0.1 -p 5432 -U postgres -d bikers_dbtest --schema=admin -f "${dumpFile}"`, { env: pgEnv });
+    execSync(`${PG_DUMP_PATH} -h ${PG_HOST} -p ${PG_PORT} -U ${PG_SUPERUSER} -d bikers_dbtest --schema=admin -f "${dumpFile}"`, { env: pgEnv });
     console.log('  Schema dump extraído exitosamente.');
 
-    execSync(`${PSQL_PATH} -h 127.0.0.1 -p 5432 -U postgres -d ${REHEARSAL_DB_NAME} -q -f "${dumpFile}"`, { env: pgEnv });
+    execSync(`${PSQL_PATH} -h ${PG_HOST} -p ${PG_PORT} -U ${PG_SUPERUSER} -d ${REHEARSAL_DB_NAME} -q -f "${dumpFile}"`, { env: pgEnv });
     console.log('  Schema dump restaurado en bikers_rehearsal_db.');
   } finally {
     if (fs.existsSync(dumpFile)) {

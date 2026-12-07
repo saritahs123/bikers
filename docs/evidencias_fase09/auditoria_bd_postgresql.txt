@@ -1,0 +1,162 @@
+=== PHASE 09 DATABASE AUDIT (MIGRATIONS 050..054 + PRIVILEGES + SQL CONSTRAINTS) ===
+bikers_dbtest pg_class relkind='S' count: 47
+bikers_dbtest sequence USAGE for bikers_test: [{"seq_name":"cotizacion_conversion_cotizacion_conversion_id_seq","bikers_test_usage":true},{"seq_name":"cotizacion_detalle_cotizacion_detalle_id_seq","bikers_test_usage":true},{"seq_name":"cotizacion_envio_email_envio_email_id_seq","bikers_test_usage":true},{"seq_name":"cotizacion_historial_cotizacion_historial_id_seq","bikers_test_usage":true},{"seq_name":"cotizaciones_cotizacion_id_seq","bikers_test_usage":true},{"seq_name":"estado_cotizacion_estado_cotizacion_id_seq","bikers_test_usage":true}]
+bikers_dbtest table_privileges on quote tables: [{"table_name":"cotizacion_conversion","grantee":"bikers_test","privs":"DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"},{"table_name":"cotizacion_detalle","grantee":"bikers_test","privs":"DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"},{"table_name":"cotizacion_envio_email","grantee":"bikers_test","privs":"DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"},{"table_name":"cotizacion_historial","grantee":"bikers_test","privs":"DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"},{"table_name":"cotizaciones","grantee":"bikers_test","privs":"DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"},{"table_name":"estado_cotizacion","grantee":"bikers_test","privs":"DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"}]
+QA DB pg_class relkind='S' count: 47 (exact match!)
+Constraints on quote tables (140 total):
+  - cotizacion_conversion.chk_cotizacion_conversion_hash_sha256 [c]: CHECK (((payload_hash IS NULL) OR (payload_hash ~ '^[a-f0-9]{64}$'::text)))
+  - cotizacion_conversion.chk_cotizacion_conversion_idem_fmt [c]: CHECK (((idempotency_key IS NULL) OR ((char_length((idempotency_key)::text) >= 8) AND (char_length((idempotency_key)::text) <= 128) AND ((idempotency_key)::text ~ '^[A-Za-z0-9._:-]+$'::text))))
+  - cotizacion_conversion.chk_cotizacion_conversion_tipo [c]: CHECK (((((tipo_conversion)::text = 'FACTURA'::text) AND (factura_id IS NOT NULL) AND (orden_trabajo_id IS NULL)) OR (((tipo_conversion)::text = 'ORDEN_TRABAJO'::text) AND (orden_trabajo_id IS NOT NULL) AND (factura_id IS NULL))))
+  - cotizacion_conversion.cotizacion_conversion_empresa_id_fkey [f]: FOREIGN KEY (empresa_id) REFERENCES admin.empresa(empresa_id)
+  - cotizacion_conversion.cotizacion_conversion_factura_id_fkey [f]: FOREIGN KEY (factura_id) REFERENCES admin.facturas(factura_id) ON DELETE RESTRICT
+  - cotizacion_conversion.cotizacion_conversion_orden_trabajo_id_fkey [f]: FOREIGN KEY (orden_trabajo_id) REFERENCES admin.ordenes_trabajo(orden_trabajo_id) ON DELETE RESTRICT
+  - cotizacion_conversion.cotizacion_conversion_usuario_conversion_fkey [f]: FOREIGN KEY (usuario_conversion) REFERENCES admin.usuario(usuario_id)
+  - cotizacion_conversion.fk_cotizacion_conversion_empresa_cotizacion [f]: FOREIGN KEY (empresa_id, cotizacion_id) REFERENCES admin.cotizaciones(empresa_id, cotizacion_id) ON DELETE RESTRICT
+  - cotizacion_conversion.cotizacion_conversion_cotizacion_conversion_id_not_null [n]: NOT NULL cotizacion_conversion_id
+  - cotizacion_conversion.cotizacion_conversion_cotizacion_id_not_null [n]: NOT NULL cotizacion_id
+  - cotizacion_conversion.cotizacion_conversion_empresa_id_not_null [n]: NOT NULL empresa_id
+  - cotizacion_conversion.cotizacion_conversion_fecha_conversion_not_null [n]: NOT NULL fecha_conversion
+  - cotizacion_conversion.cotizacion_conversion_tipo_conversion_not_null [n]: NOT NULL tipo_conversion
+  - cotizacion_conversion.cotizacion_conversion_usuario_conversion_not_null [n]: NOT NULL usuario_conversion
+  - cotizacion_conversion.cotizacion_conversion_pkey [p]: PRIMARY KEY (cotizacion_conversion_id)
+  - cotizacion_conversion.uq_cotizacion_conversion_cotizacion [u]: UNIQUE (cotizacion_id)
+  - cotizacion_conversion.uq_cotizacion_conversion_empresa_idem [u]: UNIQUE (empresa_id, cotizacion_id, idempotency_key)
+  - cotizacion_conversion.uq_cotizacion_conversion_factura [u]: UNIQUE (factura_id)
+  - cotizacion_conversion.uq_cotizacion_conversion_orden [u]: UNIQUE (orden_trabajo_id)
+  - cotizacion_detalle.chk_cotizacion_detalle_cantidad [c]: CHECK (((cantidad > (0)::numeric) AND (cantidad < 'Infinity'::numeric)))
+  - cotizacion_detalle.chk_cotizacion_detalle_descuentos [c]: CHECK (((descuento_manual >= (0)::numeric) AND (descuento_manual < 'Infinity'::numeric) AND (descuento_nivel >= (0)::numeric) AND (descuento_nivel < 'Infinity'::numeric) AND (descuento_total >= (0)::numeric) AND (descuento_total < 'Infinity'::numeric) AND (descuento_total = round((descuento_manual + descuento_nivel), 2)) AND (descuento_total <= importe_bruto)))
+  - cotizacion_detalle.chk_cotizacion_detalle_importe_bruto [c]: CHECK (((importe_bruto >= (0)::numeric) AND (importe_bruto < 'Infinity'::numeric) AND (importe_bruto = round((cantidad * precio_unitario), 2))))
+  - cotizacion_detalle.chk_cotizacion_detalle_item_coherencia [c]: CHECK (((((tipo_linea)::text = 'PRODUCTO'::text) AND (producto_id IS NOT NULL) AND (tipo_servicio_id IS NULL)) OR (((tipo_linea)::text = 'SERVICIO'::text) AND (tipo_servicio_id IS NOT NULL) AND (producto_id IS NULL) AND (almacen_id IS NULL))))
+  - cotizacion_detalle.chk_cotizacion_detalle_precios [c]: CHECK (((precio_unitario >= (0)::numeric) AND (precio_unitario < 'Infinity'::numeric) AND (costo_unitario >= (0)::numeric) AND (costo_unitario < 'Infinity'::numeric)))
+  - cotizacion_detalle.chk_cotizacion_detalle_subtotal_neto [c]: CHECK (((subtotal_neto >= (0)::numeric) AND (subtotal_neto < 'Infinity'::numeric) AND (subtotal_neto = round((importe_bruto - descuento_total), 2))))
+  - cotizacion_detalle.chk_cotizacion_detalle_tipo_linea [c]: CHECK (((tipo_linea)::text = ANY (ARRAY[('PRODUCTO'::character varying)::text, ('SERVICIO'::character varying)::text])))
+  - cotizacion_detalle.cotizacion_detalle_almacen_id_fkey [f]: FOREIGN KEY (almacen_id) REFERENCES admin.almacenes(almacen_id)
+  - cotizacion_detalle.cotizacion_detalle_empresa_id_fkey [f]: FOREIGN KEY (empresa_id) REFERENCES admin.empresa(empresa_id)
+  - cotizacion_detalle.cotizacion_detalle_producto_id_fkey [f]: FOREIGN KEY (producto_id) REFERENCES admin.productos(producto_id)
+  - cotizacion_detalle.cotizacion_detalle_tipo_servicio_id_fkey [f]: FOREIGN KEY (tipo_servicio_id) REFERENCES admin.tipo_servicio(tipo_servicio_id)
+  - cotizacion_detalle.fk_cotizacion_detalle_empresa_cotizacion [f]: FOREIGN KEY (empresa_id, cotizacion_id) REFERENCES admin.cotizaciones(empresa_id, cotizacion_id) ON DELETE CASCADE
+  - cotizacion_detalle.cotizacion_detalle_cantidad_not_null [n]: NOT NULL cantidad
+  - cotizacion_detalle.cotizacion_detalle_codigo_not_null [n]: NOT NULL codigo
+  - cotizacion_detalle.cotizacion_detalle_costo_unitario_not_null [n]: NOT NULL costo_unitario
+  - cotizacion_detalle.cotizacion_detalle_cotizacion_detalle_id_not_null [n]: NOT NULL cotizacion_detalle_id
+  - cotizacion_detalle.cotizacion_detalle_cotizacion_id_not_null [n]: NOT NULL cotizacion_id
+  - cotizacion_detalle.cotizacion_detalle_descripcion_not_null [n]: NOT NULL descripcion
+  - cotizacion_detalle.cotizacion_detalle_descuento_manual_not_null [n]: NOT NULL descuento_manual
+  - cotizacion_detalle.cotizacion_detalle_descuento_nivel_not_null [n]: NOT NULL descuento_nivel
+  - cotizacion_detalle.cotizacion_detalle_descuento_total_not_null [n]: NOT NULL descuento_total
+  - cotizacion_detalle.cotizacion_detalle_empresa_id_not_null [n]: NOT NULL empresa_id
+  - cotizacion_detalle.cotizacion_detalle_importe_bruto_not_null [n]: NOT NULL importe_bruto
+  - cotizacion_detalle.cotizacion_detalle_orden_visual_not_null [n]: NOT NULL orden_visual
+  - cotizacion_detalle.cotizacion_detalle_precio_unitario_not_null [n]: NOT NULL precio_unitario
+  - cotizacion_detalle.cotizacion_detalle_subtotal_neto_not_null [n]: NOT NULL subtotal_neto
+  - cotizacion_detalle.cotizacion_detalle_tipo_linea_not_null [n]: NOT NULL tipo_linea
+  - cotizacion_detalle.cotizacion_detalle_pkey [p]: PRIMARY KEY (cotizacion_detalle_id)
+  - cotizacion_envio_email.chk_cotizacion_envio_archivo_fmt [c]: CHECK (((char_length((archivo_adjunto)::text) >= 5) AND (char_length((archivo_adjunto)::text) <= 160) AND ((archivo_adjunto)::text ~ '^[A-Za-z0-9._-]+\.pdf$'::text)))
+  - cotizacion_envio_email.chk_cotizacion_envio_coherencia_resultado [c]: CHECK (((((estado_envio)::text = ANY (ARRAY[('SOLICITADA'::character varying)::text, ('EN_PROCESO'::character varying)::text])) AND (provider_message_id IS NULL) AND (error_code IS NULL)) OR (((estado_envio)::text = 'ACEPTADA_PROVEEDOR'::text) AND (es_simulado = false) AND (provider_message_id IS NOT NULL) AND (char_length(btrim((provider_message_id)::text)) > 0) AND (error_code IS NULL)) OR (((estado_envio)::text = 'SIMULADA'::text) AND (es_simulado = true) AND (provider_message_id IS NOT NULL) AND (char_length(btrim((provider_message_id)::text)) > 0) AND (error_code IS NULL)) OR (((estado_envio)::text = 'FALLIDA'::text) AND (provider_message_id IS NULL) AND (error_code IS NOT NULL) AND (char_length(btrim((error_code)::text)) > 0)) OR (((estado_envio)::text = 'RESULTADO_INCIERTO'::text) AND (error_code IS NOT NULL) AND (char_length(btrim((error_code)::text)) > 0))))
+  - cotizacion_envio_email.chk_cotizacion_envio_corr_fmt [c]: CHECK (((char_length((correlation_id)::text) >= 8) AND (char_length((correlation_id)::text) <= 64) AND ((correlation_id)::text ~ '^[A-Za-z0-9._:-]+$'::text)))
+  - cotizacion_envio_email.chk_cotizacion_envio_dest_mask [c]: CHECK (((char_length((destinatario_enmascarado)::text) >= 5) AND (char_length((destinatario_enmascarado)::text) <= 255) AND ((destinatario_enmascarado)::text ~ '^[^@\s]+@[^@\s]+\.[^@\s]+$'::text)))
+  - cotizacion_envio_email.chk_cotizacion_envio_estado [c]: CHECK (((estado_envio)::text = ANY (ARRAY[('SOLICITADA'::character varying)::text, ('EN_PROCESO'::character varying)::text, ('ACEPTADA_PROVEEDOR'::character varying)::text, ('FALLIDA'::character varying)::text, ('RESULTADO_INCIERTO'::character varying)::text, ('SIMULADA'::character varying)::text])))
+  - cotizacion_envio_email.chk_cotizacion_envio_hash_sha256 [c]: CHECK ((payload_hash ~ '^[a-f0-9]{64}$'::text))
+  - cotizacion_envio_email.chk_cotizacion_envio_idem_fmt [c]: CHECK (((char_length((idempotency_key)::text) >= 8) AND (char_length((idempotency_key)::text) <= 128) AND ((idempotency_key)::text ~ '^[A-Za-z0-9._:-]+$'::text)))
+  - cotizacion_envio_email.chk_cotizacion_envio_mime [c]: CHECK (((mime_type)::text = 'application/pdf'::text))
+  - cotizacion_envio_email.chk_cotizacion_envio_tamanos [c]: CHECK (((tamano_documento_bytes > 0) AND (tamano_documento_bytes <= 7340032) AND (tamano_mime_bytes > tamano_documento_bytes) AND (tamano_mime_bytes <= 10485760)))
+  - cotizacion_envio_email.cotizacion_envio_email_empresa_id_fkey [f]: FOREIGN KEY (empresa_id) REFERENCES admin.empresa(empresa_id) ON DELETE RESTRICT
+  - cotizacion_envio_email.cotizacion_envio_email_usuario_conciliacion_fkey [f]: FOREIGN KEY (usuario_conciliacion) REFERENCES admin.usuario(usuario_id) ON DELETE RESTRICT
+  - cotizacion_envio_email.cotizacion_envio_email_usuario_id_fkey [f]: FOREIGN KEY (usuario_id) REFERENCES admin.usuario(usuario_id) ON DELETE RESTRICT
+  - cotizacion_envio_email.fk_cotizacion_envio_email_cotizacion [f]: FOREIGN KEY (empresa_id, cotizacion_id) REFERENCES admin.cotizaciones(empresa_id, cotizacion_id) ON DELETE RESTRICT
+  - cotizacion_envio_email.cotizacion_envio_email_archivo_adjunto_not_null [n]: NOT NULL archivo_adjunto
+  - cotizacion_envio_email.cotizacion_envio_email_correlation_id_not_null [n]: NOT NULL correlation_id
+  - cotizacion_envio_email.cotizacion_envio_email_cotizacion_id_not_null [n]: NOT NULL cotizacion_id
+  - cotizacion_envio_email.cotizacion_envio_email_destinatario_enmascarado_not_null [n]: NOT NULL destinatario_enmascarado
+  - cotizacion_envio_email.cotizacion_envio_email_empresa_id_not_null [n]: NOT NULL empresa_id
+  - cotizacion_envio_email.cotizacion_envio_email_envio_email_id_not_null [n]: NOT NULL envio_email_id
+  - cotizacion_envio_email.cotizacion_envio_email_es_simulado_not_null [n]: NOT NULL es_simulado
+  - cotizacion_envio_email.cotizacion_envio_email_estado_envio_not_null [n]: NOT NULL estado_envio
+  - cotizacion_envio_email.cotizacion_envio_email_fecha_actualizacion_not_null [n]: NOT NULL fecha_actualizacion
+  - cotizacion_envio_email.cotizacion_envio_email_fecha_creacion_not_null [n]: NOT NULL fecha_creacion
+  - cotizacion_envio_email.cotizacion_envio_email_idempotency_key_not_null [n]: NOT NULL idempotency_key
+  - cotizacion_envio_email.cotizacion_envio_email_mime_type_not_null [n]: NOT NULL mime_type
+  - cotizacion_envio_email.cotizacion_envio_email_payload_hash_not_null [n]: NOT NULL payload_hash
+  - cotizacion_envio_email.cotizacion_envio_email_tamano_documento_bytes_not_null [n]: NOT NULL tamano_documento_bytes
+  - cotizacion_envio_email.cotizacion_envio_email_tamano_mime_bytes_not_null [n]: NOT NULL tamano_mime_bytes
+  - cotizacion_envio_email.cotizacion_envio_email_usuario_id_not_null [n]: NOT NULL usuario_id
+  - cotizacion_envio_email.cotizacion_envio_email_pkey [p]: PRIMARY KEY (envio_email_id)
+  - cotizacion_envio_email.uq_cotizacion_envio_email_correlation [u]: UNIQUE (correlation_id)
+  - cotizacion_envio_email.uq_cotizacion_envio_email_idempotency [u]: UNIQUE (empresa_id, cotizacion_id, idempotency_key)
+  - cotizacion_historial.chk_cotizacion_historial_actor [c]: CHECK (((((origen_actor)::text = 'USUARIO'::text) AND (usuario_id IS NOT NULL)) OR (((origen_actor)::text = 'SISTEMA'::text) AND (usuario_id IS NULL))))
+  - cotizacion_historial.cotizacion_historial_empresa_id_fkey [f]: FOREIGN KEY (empresa_id) REFERENCES admin.empresa(empresa_id)
+  - cotizacion_historial.cotizacion_historial_estado_anterior_id_fkey [f]: FOREIGN KEY (estado_anterior_id) REFERENCES admin.estado_cotizacion(estado_cotizacion_id)
+  - cotizacion_historial.cotizacion_historial_estado_nuevo_id_fkey [f]: FOREIGN KEY (estado_nuevo_id) REFERENCES admin.estado_cotizacion(estado_cotizacion_id)
+  - cotizacion_historial.cotizacion_historial_usuario_id_fkey [f]: FOREIGN KEY (usuario_id) REFERENCES admin.usuario(usuario_id)
+  - cotizacion_historial.fk_cotizacion_historial_empresa_cotizacion [f]: FOREIGN KEY (empresa_id, cotizacion_id) REFERENCES admin.cotizaciones(empresa_id, cotizacion_id) ON DELETE RESTRICT
+  - cotizacion_historial.cotizacion_historial_cotizacion_historial_id_not_null [n]: NOT NULL cotizacion_historial_id
+  - cotizacion_historial.cotizacion_historial_cotizacion_id_not_null [n]: NOT NULL cotizacion_id
+  - cotizacion_historial.cotizacion_historial_empresa_id_not_null [n]: NOT NULL empresa_id
+  - cotizacion_historial.cotizacion_historial_estado_nuevo_id_not_null [n]: NOT NULL estado_nuevo_id
+  - cotizacion_historial.cotizacion_historial_fecha_evento_not_null [n]: NOT NULL fecha_evento
+  - cotizacion_historial.cotizacion_historial_origen_actor_not_null [n]: NOT NULL origen_actor
+  - cotizacion_historial.cotizacion_historial_tipo_evento_not_null [n]: NOT NULL tipo_evento
+  - cotizacion_historial.cotizacion_historial_pkey [p]: PRIMARY KEY (cotizacion_historial_id)
+  - cotizaciones.chk_cotizaciones_base_imponible [c]: CHECK ((base_imponible = round((subtotal_bruto - descuento_total), 2)))
+  - cotizaciones.chk_cotizaciones_descuento_composicion [c]: CHECK ((descuento_total = round((descuento_manual + descuento_nivel), 2)))
+  - cotizaciones.chk_cotizaciones_descuento_tope [c]: CHECK ((descuento_total <= subtotal_bruto))
+  - cotizaciones.chk_cotizaciones_fechas [c]: CHECK ((((fecha_emision IS NULL) AND (fecha_vencimiento IS NULL)) OR ((fecha_emision IS NOT NULL) AND (fecha_vencimiento IS NOT NULL) AND (fecha_vencimiento > fecha_emision))))
+  - cotizaciones.chk_cotizaciones_importes_finitos_positivos [c]: CHECK (((subtotal_bruto >= (0)::numeric) AND (subtotal_bruto < 'Infinity'::numeric) AND (descuento_manual >= (0)::numeric) AND (descuento_manual < 'Infinity'::numeric) AND (descuento_nivel >= (0)::numeric) AND (descuento_nivel < 'Infinity'::numeric) AND (descuento_total >= (0)::numeric) AND (descuento_total < 'Infinity'::numeric) AND (base_imponible >= (0)::numeric) AND (base_imponible < 'Infinity'::numeric) AND (impuesto_total >= (0)::numeric) AND (impuesto_total < 'Infinity'::numeric) AND (total >= (0)::numeric) AND (total < 'Infinity'::numeric)))
+  - cotizaciones.chk_cotizaciones_impuesto_calculo [c]: CHECK ((impuesto_total = round((base_imponible * (porciento_impuesto / 100.0)), 2)))
+  - cotizaciones.chk_cotizaciones_porciento_descuentos [c]: CHECK (((porciento_descuento_servicio >= (0)::numeric) AND (porciento_descuento_servicio <= (100)::numeric) AND (porciento_descuento_producto >= (0)::numeric) AND (porciento_descuento_producto <= (100)::numeric)))
+  - cotizaciones.chk_cotizaciones_porciento_impuesto [c]: CHECK (((porciento_impuesto >= (0)::numeric) AND (porciento_impuesto <= (100)::numeric)))
+  - cotizaciones.chk_cotizaciones_total [c]: CHECK ((total = round((base_imponible + impuesto_total), 2)))
+  - cotizaciones.chk_cotizaciones_vigencia [c]: CHECK (((dias_vigencia > 0) AND (dias_vigencia <= 180)))
+  - cotizaciones.cotizaciones_bicicleta_id_fkey [f]: FOREIGN KEY (bicicleta_id) REFERENCES admin.bicicletas(bicicleta_id)
+  - cotizaciones.cotizaciones_cliente_id_fkey [f]: FOREIGN KEY (cliente_id) REFERENCES admin.clientes(cliente_id)
+  - cotizaciones.cotizaciones_empresa_id_fkey [f]: FOREIGN KEY (empresa_id) REFERENCES admin.empresa(empresa_id)
+  - cotizaciones.cotizaciones_estado_cotizacion_id_fkey [f]: FOREIGN KEY (estado_cotizacion_id) REFERENCES admin.estado_cotizacion(estado_cotizacion_id)
+  - cotizaciones.cotizaciones_nivel_cliente_id_fkey [f]: FOREIGN KEY (nivel_cliente_id) REFERENCES admin.nivel_cliente(nivel_cliente_id)
+  - cotizaciones.cotizaciones_usuario_creacion_fkey [f]: FOREIGN KEY (usuario_creacion) REFERENCES admin.usuario(usuario_id)
+  - cotizaciones.cotizaciones_usuario_modificacion_fkey [f]: FOREIGN KEY (usuario_modificacion) REFERENCES admin.usuario(usuario_id)
+  - cotizaciones.cotizaciones_activo_not_null [n]: NOT NULL activo
+  - cotizaciones.cotizaciones_base_imponible_not_null [n]: NOT NULL base_imponible
+  - cotizaciones.cotizaciones_cliente_id_not_null [n]: NOT NULL cliente_id
+  - cotizaciones.cotizaciones_cotizacion_id_not_null [n]: NOT NULL cotizacion_id
+  - cotizaciones.cotizaciones_descuento_manual_not_null [n]: NOT NULL descuento_manual
+  - cotizaciones.cotizaciones_descuento_nivel_not_null [n]: NOT NULL descuento_nivel
+  - cotizaciones.cotizaciones_descuento_total_not_null [n]: NOT NULL descuento_total
+  - cotizaciones.cotizaciones_dias_vigencia_not_null [n]: NOT NULL dias_vigencia
+  - cotizaciones.cotizaciones_empresa_id_not_null [n]: NOT NULL empresa_id
+  - cotizaciones.cotizaciones_estado_cotizacion_id_not_null [n]: NOT NULL estado_cotizacion_id
+  - cotizaciones.cotizaciones_fecha_creacion_not_null [n]: NOT NULL fecha_creacion
+  - cotizaciones.cotizaciones_impuesto_total_not_null [n]: NOT NULL impuesto_total
+  - cotizaciones.cotizaciones_porciento_descuento_producto_not_null [n]: NOT NULL porciento_descuento_producto
+  - cotizaciones.cotizaciones_porciento_descuento_servicio_not_null [n]: NOT NULL porciento_descuento_servicio
+  - cotizaciones.cotizaciones_porciento_impuesto_not_null [n]: NOT NULL porciento_impuesto
+  - cotizaciones.cotizaciones_subtotal_bruto_not_null [n]: NOT NULL subtotal_bruto
+  - cotizaciones.cotizaciones_total_not_null [n]: NOT NULL total
+  - cotizaciones.cotizaciones_usuario_creacion_not_null [n]: NOT NULL usuario_creacion
+  - cotizaciones.cotizaciones_pkey [p]: PRIMARY KEY (cotizacion_id)
+  - cotizaciones.uq_cotizaciones_empresa_codigo [u]: UNIQUE (empresa_id, codigo_cotizacion)
+  - cotizaciones.uq_cotizaciones_empresa_id_cotizacion_id [u]: UNIQUE (empresa_id, cotizacion_id)
+  - estado_cotizacion.estado_cotizacion_activo_not_null [n]: NOT NULL activo
+  - estado_cotizacion.estado_cotizacion_codigo_not_null [n]: NOT NULL codigo
+  - estado_cotizacion.estado_cotizacion_color_badge_not_null [n]: NOT NULL color_badge
+  - estado_cotizacion.estado_cotizacion_estado_cotizacion_id_not_null [n]: NOT NULL estado_cotizacion_id
+  - estado_cotizacion.estado_cotizacion_fecha_creacion_not_null [n]: NOT NULL fecha_creacion
+  - estado_cotizacion.estado_cotizacion_nombre_not_null [n]: NOT NULL nombre
+  - estado_cotizacion.estado_cotizacion_orden_visual_not_null [n]: NOT NULL orden_visual
+  - estado_cotizacion.estado_cotizacion_pkey [p]: PRIMARY KEY (estado_cotizacion_id)
+  - estado_cotizacion.uq_estado_cotizacion_codigo [u]: UNIQUE (codigo)
+Active DB triggers audited (8 total): [{"table_name":"cotizacion_conversion","tgname":"trg_cotizacion_conversion_integridad","tgenabled":"O"},{"table_name":"cotizacion_detalle","tgname":"trg_cotizacion_detalle_integridad","tgenabled":"O"},{"table_name":"cotizacion_envio_email","tgname":"trg_cotizacion_envio_email_guard","tgenabled":"O"},{"table_name":"cotizacion_historial","tgname":"trg_cotizacion_historial_inmutable","tgenabled":"O"},{"table_name":"cotizaciones","tgname":"trg_cotizaciones_proteccion","tgenabled":"O"},{"table_name":"facturas","tgname":"trg_facturas_cotizada_guard","tgenabled":"O"},{"table_name":"orden_productos","tgname":"trg_orden_productos_cotizada_guard","tgenabled":"O"},{"table_name":"orden_servicios","tgname":"trg_orden_servicios_cotizada_guard","tgenabled":"O"}]
+All 13 SQL DB constraint/trigger/immutability attacks blocked cleanly!
+  [BLOCKED] SQL_DEL_CONVERTED_QUOTE: [P0001] No se permite eliminar una cotización en estado CONVERTIDA. Solo los borradores no emitidos pueden eliminarse.
+  [BLOCKED] SQL_UPD_CONVERTED_TOTAL: [P0001] Inmutabilidad comercial: no se permite modificar datos comerciales de una cotización en estado CONVERTIDA.
+  [BLOCKED] SQL_NAN_CHECK: [23514] new row for relation "cotizaciones" violates check constraint "chk_cotizaciones_base_imponible"
+  [BLOCKED] SQL_INF_CHECK: [22003] numeric field overflow
+  [BLOCKED] SQL_DESC_GT_BRUTO: [23514] new row for relation "cotizaciones" violates check constraint "chk_cotizaciones_base_imponible"
+  [BLOCKED] SQL_CROSS_TENANT_CLIENT: [P0001] Integridad multitenant violada: el cliente 128 no pertenece a la empresa 1.
+  [BLOCKED] SQL_FOREIGN_BIKE: [P0001] Integridad relacional violada: la bicicleta 1 no pertenece al cliente 4.
+  [BLOCKED] SQL_CROSS_TENANT_PRODUCT: [P0001] Integridad multitenant: el producto 98 no pertenece a la empresa 1.
+  [BLOCKED] SQL_UPD_HISTORIAL: [P0001] La tabla admin.cotizacion_historial es estrictamente inmutable (append-only); operación UPDATE rechazada.
+  [BLOCKED] SQL_DEL_HISTORIAL: [P0001] La tabla admin.cotizacion_historial es estrictamente inmutable (append-only); operación DELETE rechazada.
+  [BLOCKED] SQL_UPD_CONVERSION: [P0001] La tabla admin.cotizacion_conversion es inmutable para operaciones operativas (UPDATE rechazada).
+  [BLOCKED] SQL_DEL_CONVERSION: [P0001] La tabla admin.cotizacion_conversion es inmutable para operaciones operativas (DELETE rechazada).
+  [BLOCKED] SQL_DEL_CONVERTED_FACTURA: [P0001] [INMUTABILIDAD 054] No se permite eliminar una factura con importes congelados de cotización (183).
+Orphan check: {"orphan_detalles":0,"orphan_historial":0,"orphan_conversiones":0,"convertidas_sin_registro":0}

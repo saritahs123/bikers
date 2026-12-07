@@ -7,7 +7,15 @@ export interface WorkshopProductInput {
   almacen_id?: number | string | null;
   cantidad: number | string;
   precio_unitario?: number | string | null;
+  valor_descuento?: number | string | null;
+  subtotal_neto?: number | string | null;
   observacion?: string | null;
+  cotizacion_detalle_id?: number | null;
+  origen_cotizacion?: boolean;
+  descuento_manual_cotizado?: number | string | null;
+  descuento_nivel_cotizado?: number | string | null;
+  precio_unitario_cotizado?: number | string | null;
+  cantidad_cotizada?: number | string | null;
 }
 
 export interface ReserveProductsParams {
@@ -123,6 +131,8 @@ export interface ExistingOrdenProducto {
   cantidad: string | number;
   precio_unitario: string | number;
   utilizado: boolean;
+  origen_cotizacion?: boolean;
+  excluida_alcance?: boolean;
 }
 
 /**
@@ -155,9 +165,16 @@ export async function reserveProductsForNewWorkOrder(
     almacen_id: number;
     cantidad: number;
     precio_unitario: number;
+    valor_descuento: number;
     subtotal: number;
     observacion: string | null;
     nombre_producto: string;
+    cotizacion_detalle_id: number | null;
+    origen_cotizacion: boolean;
+    descuento_manual_cotizado: number;
+    descuento_nivel_cotizado: number;
+    precio_unitario_cotizado: number | null;
+    cantidad_cotizada: number | null;
   }> = [];
 
   let subtotal_productos = 0;
@@ -281,7 +298,24 @@ export async function reserveProductsForNewWorkOrder(
         ? Number(p.precio_unitario)
         : Number(prod.precio_venta || 0);
 
-    const lineSubtotal = Math.round(qty * unitPrice * 100) / 100;
+    const valorDescuento =
+      p.valor_descuento !== undefined &&
+      p.valor_descuento !== null &&
+      p.valor_descuento !== "" &&
+      !isNaN(Number(p.valor_descuento)) &&
+      Number(p.valor_descuento) >= 0
+        ? Math.round(Number(p.valor_descuento) * 100) / 100
+        : 0;
+
+    const lineSubtotal =
+      p.subtotal_neto !== undefined &&
+      p.subtotal_neto !== null &&
+      p.subtotal_neto !== "" &&
+      !isNaN(Number(p.subtotal_neto)) &&
+      Number(p.subtotal_neto) >= 0
+        ? Math.round(Number(p.subtotal_neto) * 100) / 100
+        : Math.max(0, Math.round((qty * unitPrice - valorDescuento) * 100) / 100);
+
     subtotal_productos = Math.round((subtotal_productos + lineSubtotal) * 100) / 100;
 
     normalizedLines.push({
@@ -289,9 +323,16 @@ export async function reserveProductsForNewWorkOrder(
       almacen_id: targetAlmacenId,
       cantidad: qty,
       precio_unitario: unitPrice,
+      valor_descuento: valorDescuento,
       subtotal: lineSubtotal,
       observacion: (p.observacion || "").trim() || null,
-      nombre_producto: prod.nombre
+      nombre_producto: prod.nombre,
+      cotizacion_detalle_id: p.cotizacion_detalle_id ?? null,
+      origen_cotizacion: Boolean(p.origen_cotizacion),
+      descuento_manual_cotizado: p.descuento_manual_cotizado != null ? Number(p.descuento_manual_cotizado) : 0,
+      descuento_nivel_cotizado: p.descuento_nivel_cotizado != null ? Number(p.descuento_nivel_cotizado) : 0,
+      precio_unitario_cotizado: p.precio_unitario_cotizado != null ? Number(p.precio_unitario_cotizado) : null,
+      cantidad_cotizada: p.cantidad_cotizada != null ? Number(p.cantidad_cotizada) : null
     });
   }
 
@@ -389,42 +430,101 @@ export async function reserveProductsForNewWorkOrder(
   }
 
   // 5. Insert each line into admin.orden_productos with utilizado = false
+  const colCheck = await client.query(
+    `SELECT COUNT(*)::int AS cnt
+     FROM information_schema.columns
+     WHERE table_schema = 'admin'
+       AND table_name = 'orden_productos'
+       AND column_name IN ('cotizacion_detalle_id', 'origen_cotizacion', 'descuento_manual_cotizado', 'descuento_nivel_cotizado', 'precio_unitario_cotizado', 'cantidad_cotizada')`
+  );
+  const hasQuoteProdCols = parseInt(String(colCheck.rows[0]?.cnt ?? "0"), 10) === 6;
+
   const insertedProducts: InsertedOrdenProducto[] = [];
   for (const line of normalizedLines) {
-    const insRes = await client.query(
-      `INSERT INTO admin.orden_productos (
-        orden_trabajo_id,
-        orden_servicio_id,
-        producto_id,
-        almacen_id,
-        cantidad,
-        precio_unitario,
-        porcentaje_descuento,
-        valor_descuento,
-        subtotal,
-        estado_aprobacion_id,
-        utilizado,
-        observacion,
-        fecha_registro,
-        usuario_registro
-      ) VALUES (
-        $1, NULL, $2, $3,
-        $4, $5, 0, 0,
-        $6, 1, false, $7,
-        NOW(), $8
-      )
-      RETURNING orden_producto_id, producto_id, almacen_id, cantidad, precio_unitario, subtotal, utilizado`,
-      [
-        ordenTrabajoId,
-        line.producto_id,
-        line.almacen_id,
-        line.cantidad,
-        line.precio_unitario,
-        line.subtotal,
-        line.observacion,
-        usuarioId
-      ]
-    );
+    const insRes = hasQuoteProdCols
+      ? await client.query(
+          `INSERT INTO admin.orden_productos (
+            orden_trabajo_id,
+            orden_servicio_id,
+            producto_id,
+            almacen_id,
+            cantidad,
+            precio_unitario,
+            porcentaje_descuento,
+            valor_descuento,
+            subtotal,
+            estado_aprobacion_id,
+            utilizado,
+            observacion,
+            cotizacion_detalle_id,
+            origen_cotizacion,
+            descuento_manual_cotizado,
+            descuento_nivel_cotizado,
+            precio_unitario_cotizado,
+            cantidad_cotizada,
+            fecha_registro,
+            usuario_registro
+          ) VALUES (
+            $1, NULL, $2, $3,
+            $4, $5, 0, $6,
+            $7, 1, false, $8,
+            $9, $10, $11, $12, $13, $14,
+            NOW(), $15
+          )
+          RETURNING orden_producto_id, producto_id, almacen_id, cantidad, precio_unitario, subtotal, utilizado`,
+          [
+            ordenTrabajoId,
+            line.producto_id,
+            line.almacen_id,
+            line.cantidad,
+            line.precio_unitario,
+            line.valor_descuento,
+            line.subtotal,
+            line.observacion,
+            line.cotizacion_detalle_id,
+            line.origen_cotizacion,
+            line.descuento_manual_cotizado,
+            line.descuento_nivel_cotizado,
+            line.precio_unitario_cotizado,
+            line.cantidad_cotizada,
+            usuarioId
+          ]
+        )
+      : await client.query(
+          `INSERT INTO admin.orden_productos (
+            orden_trabajo_id,
+            orden_servicio_id,
+            producto_id,
+            almacen_id,
+            cantidad,
+            precio_unitario,
+            porcentaje_descuento,
+            valor_descuento,
+            subtotal,
+            estado_aprobacion_id,
+            utilizado,
+            observacion,
+            fecha_registro,
+            usuario_registro
+          ) VALUES (
+            $1, NULL, $2, $3,
+            $4, $5, 0, $6,
+            $7, 1, false, $8,
+            NOW(), $9
+          )
+          RETURNING orden_producto_id, producto_id, almacen_id, cantidad, precio_unitario, subtotal, utilizado`,
+          [
+            ordenTrabajoId,
+            line.producto_id,
+            line.almacen_id,
+            line.cantidad,
+            line.precio_unitario,
+            line.valor_descuento,
+            line.subtotal,
+            line.observacion,
+            usuarioId
+          ]
+        );
     insertedProducts.push(insRes.rows[0]);
   }
 
@@ -451,8 +551,18 @@ export async function syncProductsForWorkOrderUpdate(
   const { client, ordenTrabajoId, empresaId, usuarioId, incomingProducts } = params;
 
   // 1. Fetch existing products for the work order
+  const origColCheck = await client.query<{ column_name: string }>(
+    `SELECT column_name FROM information_schema.columns
+     WHERE table_schema = 'admin' AND table_name = 'orden_productos' AND column_name IN ('origen_cotizacion', 'excluida_alcance')`
+  );
+  const prodColSet = new Set(origColCheck.rows.map((r) => String(r.column_name)));
+  const hasOrigenCol = prodColSet.has("origen_cotizacion");
+  const hasExclCol = prodColSet.has("excluida_alcance");
+
   const existingRes = await client.query(
     `SELECT op.orden_producto_id, op.producto_id, op.almacen_id, op.cantidad, op.precio_unitario, op.utilizado
+            ${hasOrigenCol ? ", COALESCE(op.origen_cotizacion, false) AS origen_cotizacion" : ""}
+            ${hasExclCol ? ", COALESCE(op.excluida_alcance, false) AS excluida_alcance" : ""}
      FROM admin.orden_productos op
      WHERE op.orden_trabajo_id = $1`,
     [ordenTrabajoId]
@@ -461,13 +571,39 @@ export async function syncProductsForWorkOrderUpdate(
   const existingMap = new Map<number, ExistingOrdenProducto>();
   existingRes.rows.forEach((r) => existingMap.set(Number(r.orden_producto_id), r));
 
-  // 2. Validate consumed items invariant
+  // 2. Validate consumed & quoted items invariants
   const incomingIdSet = new Set<number>();
   for (const p of incomingProducts) {
     if (p.orden_producto_id) {
       const pId = Number(p.orden_producto_id);
       incomingIdSet.add(pId);
       const existRow = existingMap.get(pId);
+      if (existRow && existRow.excluida_alcance) {
+        continue;
+      }
+      if (existRow && existRow.origen_cotizacion) {
+        const newQty = parseFloat(String(p.cantidad));
+        const oldQty = parseFloat(String(existRow.cantidad));
+        const oldPu = parseFloat(String(existRow.precio_unitario));
+        const hasIncomingPu =
+          p.precio_unitario !== undefined && p.precio_unitario !== null && p.precio_unitario !== "";
+        const newPu = hasIncomingPu ? parseFloat(String(p.precio_unitario)) : oldPu;
+        const incomingAlm =
+          p.almacen_id !== undefined && p.almacen_id !== null && String(p.almacen_id).trim() !== ""
+            ? parseInt(String(p.almacen_id), 10)
+            : Number(existRow.almacen_id);
+        if (
+          Math.abs(newQty - oldQty) > 0.0001 ||
+          Math.abs(newPu - oldPu) > 0.0001 ||
+          incomingAlm !== Number(existRow.almacen_id)
+        ) {
+          throw new WorkshopReservationError(
+            `No se puede modificar cantidad, almacén ni precio del repuesto #${existRow.producto_id} porque proviene de una cotización aprobada.`,
+            409,
+            "QUOTED_LINE_IMMUTABLE"
+          );
+        }
+      }
       if (existRow && existRow.utilizado) {
         const newQty = parseFloat(String(p.cantidad));
         const oldQty = parseFloat(String(existRow.cantidad));
@@ -483,6 +619,16 @@ export async function syncProductsForWorkOrderUpdate(
   }
 
   for (const [exId, exRow] of existingMap.entries()) {
+    if (exRow.excluida_alcance) {
+      continue;
+    }
+    if (!incomingIdSet.has(exId) && exRow.origen_cotizacion) {
+      throw new WorkshopReservationError(
+        `No se puede eliminar el repuesto #${exRow.producto_id} porque proviene de una cotización aprobada.`,
+        409,
+        "QUOTED_LINE_IMMUTABLE"
+      );
+    }
     if (!incomingIdSet.has(exId) && exRow.utilizado) {
       throw new WorkshopReservationError(
         `No se puede eliminar el repuesto #${exRow.producto_id} porque ya ha sido consumido en taller. Revierta el consumo primero.`,
@@ -493,7 +639,7 @@ export async function syncProductsForWorkOrderUpdate(
   }
 
   // 3. Compute net reservation delta per (producto_id, almacen_id)
-  // Only for unconsumed lines! Consumed lines have already decremented reservation on consume.
+  // Only for unconsumed non-excluded lines! Consumed/excluded lines must not alter reservations here.
   const deltaMap = new Map<string, { producto_id: number; almacen_id: number; netDelta: number }>();
 
   const getDeltaEntry = (pId: number, aId: number) => {
@@ -504,9 +650,9 @@ export async function syncProductsForWorkOrderUpdate(
     return deltaMap.get(key)!;
   };
 
-  // 3a. Account for deleted unconsumed lines (negative delta)
+  // 3a. Account for deleted unconsumed non-excluded lines (negative delta)
   for (const [exId, exRow] of existingMap.entries()) {
-    if (!incomingIdSet.has(exId) && !exRow.utilizado) {
+    if (!incomingIdSet.has(exId) && !exRow.utilizado && !exRow.excluida_alcance) {
       const pId = Number(exRow.producto_id);
       const aId = Number(exRow.almacen_id);
       const oldQty = parseFloat(String(exRow.cantidad));
@@ -672,13 +818,24 @@ export async function syncProductsForWorkOrderUpdate(
   // 5. Update, insert, and delete records in admin.orden_productos
   for (const item of normalizedIncoming) {
     if (item.orden_producto_id && existingMap.has(item.orden_producto_id)) {
-      await client.query(
-        `UPDATE admin.orden_productos
-         SET cantidad = $1, precio_unitario = $2, subtotal = $3, observacion = $4,
-             fecha_actualizacion = NOW(), usuario_actualizacion = $5
-         WHERE orden_producto_id = $6 AND orden_trabajo_id = $7`,
-        [item.cantidad, item.precio_unitario, item.subtotal, item.observacion, usuarioId, item.orden_producto_id, ordenTrabajoId]
-      );
+      const exRow = existingMap.get(item.orden_producto_id);
+      if (exRow?.origen_cotizacion) {
+        await client.query(
+          `UPDATE admin.orden_productos
+           SET observacion = $1,
+               fecha_actualizacion = NOW(), usuario_actualizacion = $2
+           WHERE orden_producto_id = $3 AND orden_trabajo_id = $4`,
+          [item.observacion, usuarioId, item.orden_producto_id, ordenTrabajoId]
+        );
+      } else {
+        await client.query(
+          `UPDATE admin.orden_productos
+           SET cantidad = $1, precio_unitario = $2, subtotal = $3, observacion = $4,
+               fecha_actualizacion = NOW(), usuario_actualizacion = $5
+           WHERE orden_producto_id = $6 AND orden_trabajo_id = $7`,
+          [item.cantidad, item.precio_unitario, item.subtotal, item.observacion, usuarioId, item.orden_producto_id, ordenTrabajoId]
+        );
+      }
     } else {
       await client.query(
         `INSERT INTO admin.orden_productos (
@@ -703,7 +860,7 @@ export async function syncProductsForWorkOrderUpdate(
   }
 
   for (const [exId, exRow] of existingMap.entries()) {
-    if (!incomingIdSet.has(exId) && !exRow.utilizado) {
+    if (!incomingIdSet.has(exId) && !exRow.utilizado && !exRow.excluida_alcance) {
       await client.query(
         `DELETE FROM admin.orden_productos
          WHERE orden_producto_id = $1 AND orden_trabajo_id = $2`,

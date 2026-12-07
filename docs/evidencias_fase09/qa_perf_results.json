@@ -1,0 +1,328 @@
+{
+  "executedAt": "2026-12-02T16:24:09.260Z",
+  "database": "bikers_cotizaciones_qa_final_rehearsal",
+  "stages": [
+    {
+      "target": 1000,
+      "actualRows": 1000,
+      "seedMs": 83.68,
+      "listadoMs": 4.19,
+      "filterClienteMs": 3.54,
+      "filterEstadoMs": 3.47,
+      "filterFechaCreacion30dMs": 4.1,
+      "filterCodigoIlikeMs": 3.01,
+      "detalleMs": 2.46,
+      "reporteResumen30dMs": 14.72,
+      "reporteResumen180dMs": 5.67,
+      "reporteDetalle30dMs": 20.99,
+      "exportNarrowRows": 34,
+      "exportPayloadMs": 19.07,
+      "exportXlsxMs": 39.02,
+      "exportXlsxBytes": 13545,
+      "exportPdfMs": 111.28,
+      "exportPdfBytes": 1344473,
+      "exportOverCapStatus": null,
+      "concurrency": {
+        "listP50": 135.93,
+        "listP95": 142.76,
+        "listP99": 142.76,
+        "summaryP50": 176.57,
+        "summaryP95": 186.57,
+        "summaryP99": 186.57,
+        "detailP50": 191.43,
+        "detailP95": 192.53,
+        "detailP99": 192.53
+      },
+      "rssMb": 179.5,
+      "heapUsedMb": 53.3
+    },
+    {
+      "target": 10000,
+      "actualRows": 10000,
+      "seedMs": 642.77,
+      "listadoMs": 14.19,
+      "filterClienteMs": 13.77,
+      "filterEstadoMs": 4.84,
+      "filterFechaCreacion30dMs": 7.22,
+      "filterCodigoIlikeMs": 8.08,
+      "detalleMs": 43.64,
+      "reporteResumen30dMs": 10.92,
+      "reporteResumen180dMs": 20.47,
+      "reporteDetalle30dMs": 14.07,
+      "exportNarrowRows": 324,
+      "exportPayloadMs": 29.69,
+      "exportXlsxMs": 100.69,
+      "exportXlsxBytes": 30284,
+      "exportPdfMs": 435.57,
+      "exportPdfBytes": 2520387,
+      "exportOverCapStatus": null,
+      "concurrency": {
+        "listP50": 48.45,
+        "listP95": 63.54,
+        "listP99": 63.54,
+        "summaryP50": 54.01,
+        "summaryP95": 60.94,
+        "summaryP99": 60.94,
+        "detailP50": 82.38,
+        "detailP95": 92.75,
+        "detailP99": 92.75
+      },
+      "rssMb": 194.2,
+      "heapUsedMb": 53.8
+    },
+    {
+      "target": 50000,
+      "actualRows": 50000,
+      "seedMs": 8487.14,
+      "listadoMs": 187.3,
+      "filterClienteMs": 194.24,
+      "filterEstadoMs": 38.36,
+      "filterFechaCreacion30dMs": 76.75,
+      "filterCodigoIlikeMs": 119.57,
+      "detalleMs": 5.66,
+      "reporteResumen30dMs": 94.86,
+      "reporteResumen180dMs": 259.64,
+      "reporteDetalle30dMs": 170.84,
+      "exportNarrowRows": 1616,
+      "exportPayloadMs": 180.53,
+      "exportXlsxMs": 840.7,
+      "exportXlsxBytes": 102828,
+      "exportPdfMs": 2315.71,
+      "exportPdfBytes": 7759032,
+      "exportOverCapStatus": "VALIDATION_ERROR",
+      "concurrency": {
+        "listP50": 270.36,
+        "listP95": 295.08,
+        "listP99": 295.08,
+        "summaryP50": 214.24,
+        "summaryP95": 246.26,
+        "summaryP99": 246.26,
+        "detailP50": 280.72,
+        "detailP95": 293.18,
+        "detailP99": 293.18
+      },
+      "rssMb": 329.2,
+      "heapUsedMb": 131.6
+    },
+    {
+      "target": 100000,
+      "actualRows": 100000,
+      "seedMs": 11635.39,
+      "listadoMs": 401.74,
+      "filterClienteMs": 399.68,
+      "filterEstadoMs": 74.68,
+      "filterFechaCreacion30dMs": 128.01,
+      "filterCodigoIlikeMs": 230.41,
+      "detalleMs": 2.79,
+      "reporteResumen30dMs": 167.18,
+      "reporteResumen180dMs": 278.99,
+      "reporteDetalle30dMs": 135.07,
+      "exportNarrowRows": 3227,
+      "exportPayloadMs": 482.15,
+      "exportXlsxMs": 1588.46,
+      "exportXlsxBytes": 190211,
+      "exportPdfMs": 5362.51,
+      "exportPdfBytes": 14285474,
+      "exportOverCapStatus": "VALIDATION_ERROR",
+      "concurrency": {
+        "listP50": 639.98,
+        "listP95": 946.34,
+        "listP99": 946.34,
+        "summaryP50": 722.31,
+        "summaryP95": 774.19,
+        "summaryP99": 774.19,
+        "detailP50": 409.91,
+        "detailP95": 543.66,
+        "detailP99": 543.66
+      },
+      "rssMb": 465.9,
+      "heapUsedMb": 249.8
+    }
+  ],
+  "indexEvaluation50k": {
+    "rowCount": 50000,
+    "indexBuildMs": 38.35,
+    "indexSizeBytes": 1589248,
+    "insert200WithoutMs": 13.33,
+    "insert200WithMs": 11.26,
+    "queries": [
+      {
+        "name": "Listado ORDER BY fecha_creacion DESC LIMIT 20",
+        "without": {
+          "planningTimeMs": 0.193,
+          "executionTimeMs": 12.268,
+          "nodeType": "Limit",
+          "indexName": null,
+          "actualRows": 20,
+          "sharedHitBlocks": 1013,
+          "sharedReadBlocks": 0
+        },
+        "withIndex": {
+          "planningTimeMs": 2.467,
+          "executionTimeMs": 0.13,
+          "nodeType": "Limit",
+          "indexName": "Index Scan:idx_cotizaciones_empresa_fecha_creacion",
+          "actualRows": 20,
+          "sharedHitBlocks": 21,
+          "sharedReadBlocks": 2
+        }
+      },
+      {
+        "name": "Filtro rango 5d (alta selectividad ~2.8%)",
+        "without": {
+          "planningTimeMs": 0.583,
+          "executionTimeMs": 7.036,
+          "nodeType": "Aggregate",
+          "indexName": null,
+          "actualRows": 1,
+          "sharedHitBlocks": 1013,
+          "sharedReadBlocks": 0
+        },
+        "withIndex": {
+          "planningTimeMs": 0.154,
+          "executionTimeMs": 1.068,
+          "nodeType": "Aggregate",
+          "indexName": "Bitmap Index Scan:idx_cotizaciones_empresa_fecha_creacion",
+          "actualRows": 1,
+          "sharedHitBlocks": 304,
+          "sharedReadBlocks": 6
+        }
+      },
+      {
+        "name": "Filtro rango 30d (selectividad media ~17%)",
+        "without": {
+          "planningTimeMs": 0.129,
+          "executionTimeMs": 7.6,
+          "nodeType": "Aggregate",
+          "indexName": null,
+          "actualRows": 1,
+          "sharedHitBlocks": 1013,
+          "sharedReadBlocks": 0
+        },
+        "withIndex": {
+          "planningTimeMs": 0.168,
+          "executionTimeMs": 3.021,
+          "nodeType": "Aggregate",
+          "indexName": "Bitmap Index Scan:idx_cotizaciones_empresa_fecha_creacion",
+          "actualRows": 1,
+          "sharedHitBlocks": 451,
+          "sharedReadBlocks": 22
+        }
+      },
+      {
+        "name": "Filtro rango 180d (baja selectividad ~100%)",
+        "without": {
+          "planningTimeMs": 0.128,
+          "executionTimeMs": 11.689,
+          "nodeType": "Aggregate",
+          "indexName": null,
+          "actualRows": 1,
+          "sharedHitBlocks": 1013,
+          "sharedReadBlocks": 0
+        },
+        "withIndex": {
+          "planningTimeMs": 0.153,
+          "executionTimeMs": 14.796,
+          "nodeType": "Aggregate",
+          "indexName": null,
+          "actualRows": 1,
+          "sharedHitBlocks": 1016,
+          "sharedReadBlocks": 0
+        }
+      }
+    ]
+  },
+  "indexEvaluationFinal": {
+    "rowCount": 100000,
+    "indexBuildMs": 131.83,
+    "indexSizeBytes": 3080192,
+    "insert200WithoutMs": 17.82,
+    "insert200WithMs": 14.85,
+    "queries": [
+      {
+        "name": "Listado ORDER BY fecha_creacion DESC LIMIT 20",
+        "without": {
+          "planningTimeMs": 0.286,
+          "executionTimeMs": 64.299,
+          "nodeType": "Limit",
+          "indexName": null,
+          "actualRows": 20,
+          "sharedHitBlocks": 2085,
+          "sharedReadBlocks": 0
+        },
+        "withIndex": {
+          "planningTimeMs": 2.718,
+          "executionTimeMs": 0.16,
+          "nodeType": "Limit",
+          "indexName": "Index Scan:idx_cotizaciones_empresa_fecha_creacion",
+          "actualRows": 20,
+          "sharedHitBlocks": 21,
+          "sharedReadBlocks": 3
+        }
+      },
+      {
+        "name": "Filtro rango 5d (alta selectividad ~2.8%)",
+        "without": {
+          "planningTimeMs": 0.871,
+          "executionTimeMs": 17.778,
+          "nodeType": "Aggregate",
+          "indexName": null,
+          "actualRows": 1,
+          "sharedHitBlocks": 2039,
+          "sharedReadBlocks": 0
+        },
+        "withIndex": {
+          "planningTimeMs": 0.287,
+          "executionTimeMs": 4.875,
+          "nodeType": "Aggregate",
+          "indexName": "Bitmap Index Scan:idx_cotizaciones_empresa_fecha_creacion",
+          "actualRows": 1,
+          "sharedHitBlocks": 611,
+          "sharedReadBlocks": 12
+        }
+      },
+      {
+        "name": "Filtro rango 30d (selectividad media ~17%)",
+        "without": {
+          "planningTimeMs": 0.169,
+          "executionTimeMs": 19.652,
+          "nodeType": "Aggregate",
+          "indexName": null,
+          "actualRows": 1,
+          "sharedHitBlocks": 2039,
+          "sharedReadBlocks": 0
+        },
+        "withIndex": {
+          "planningTimeMs": 0.197,
+          "executionTimeMs": 7.052,
+          "nodeType": "Aggregate",
+          "indexName": "Bitmap Index Scan:idx_cotizaciones_empresa_fecha_creacion",
+          "actualRows": 1,
+          "sharedHitBlocks": 900,
+          "sharedReadBlocks": 43
+        }
+      },
+      {
+        "name": "Filtro rango 180d (baja selectividad ~100%)",
+        "without": {
+          "planningTimeMs": 0.17,
+          "executionTimeMs": 30.749,
+          "nodeType": "Aggregate",
+          "indexName": null,
+          "actualRows": 1,
+          "sharedHitBlocks": 2039,
+          "sharedReadBlocks": 0
+        },
+        "withIndex": {
+          "planningTimeMs": 0.174,
+          "executionTimeMs": 32.206,
+          "nodeType": "Aggregate",
+          "indexName": null,
+          "actualRows": 1,
+          "sharedHitBlocks": 2042,
+          "sharedReadBlocks": 0
+        }
+      }
+    ]
+  }
+}
